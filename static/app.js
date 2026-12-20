@@ -65,7 +65,7 @@ function handleEvent(ev) {
     case "reasoning": {
       const c = ensureAssistant();
       if (!c.think) {
-        c.think = el("details", "think", `<summary>💭 Thinking…</summary><div class="body"></div>`); if (state.settings?.expand_reasoning) c.think.open = true;
+        c.think = el("details", "think", `<summary><span class="tic"><svg class="g-main" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6"/><path d="M10 21h4"/><path d="M12 3a6 6 0 00-4 10.5c.7.7 1 1.5 1 2.5h6c0-1 .3-1.8 1-2.5A6 6 0 0012 3z"/></svg><svg class="g-chev" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span><span class="tlabel">Thinking…</span></summary><div class="body"></div>`); if (state.settings?.expand_reasoning) c.think.open = true;
         c.root.appendChild(c.think);
       }
       c.thinkText += ev.delta; $(".body", c.think).textContent = c.thinkText;
@@ -115,7 +115,7 @@ function handleEvent(ev) {
     case "assistant_end": {
       const c = state.cur; if (!c) break;
       c.streaming = false; if (c.bubble) { c.bubble.classList.remove("cursor"); c.bubble.innerHTML = renderMarkdown(c.text); }
-      if (c.think) $("summary", c.think).textContent = "💭 Thought process";
+      if (c.think) $(".tlabel", c.think).textContent = "Thought process";
       break;
     }
     case "error": {

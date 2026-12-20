@@ -278,15 +278,21 @@ details.tool { border: 0; background: none; border-radius: 8px; margin: 2px 0; f
 details.tool > summary { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; cursor: pointer; list-style: none; }
 details.tool > summary::-webkit-details-marker { display: none; }
 details.tool > summary:hover { background: var(--bg-hover); color: var(--fg); }
-.tool .tic { display: inline-flex; width: 15px; height: 15px; flex-shrink: 0; }
-.tool .tic svg { display: block; }
-.tool .g-chev { display: none; transition: transform .12s; }
-details.tool > summary:hover .g-main { display: none; }
-details.tool > summary:hover .g-chev { display: block; }
-details.tool[open] > summary .g-chev { transform: rotate(180deg); }
+.tic { display: inline-flex; width: 15px; height: 15px; flex-shrink: 0; }
+.tic svg { display: block; }
+.tic .g-chev { display: none; transition: transform .12s; }
+details.tool > summary:hover .tic .g-main, details.think > summary:hover .tic .g-main { display: none; }
+details.tool > summary:hover .tic .g-chev, details.think > summary:hover .tic .g-chev { display: block; }
+details.tool[open] > summary .g-chev, details.think[open] > summary .g-chev { transform: rotate(180deg); }
 .tool .tname { color: inherit; font-weight: 400; }
 .tool .brief { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; }
 .tool .brief:not(:empty)::before { content: "·"; margin-right: 8px; }
 details.tool .body { margin: 4px 0 6px 28px; padding: 8px 10px; border-left: 2px solid var(--border); }
 
 details.tool > summary::before { content: none; }
+
+details.think { border: 0; background: none; border-radius: 8px; margin: 2px 0; font-size: 13px; color: var(--fg-dim); }
+details.think > summary { display: flex; align-items: center; gap: 8px; padding: 4px 6px; border-radius: 8px; cursor: pointer; list-style: none; }
+details.think > summary::before { content: none; }
+details.think > summary:hover { background: var(--bg-hover); color: var(--fg); }
+details.think .body { margin: 4px 0 6px 28px; padding: 8px 10px; border-left: 2px solid var(--border); }
