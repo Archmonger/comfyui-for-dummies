@@ -1,0 +1,30 @@
+# ComfyUI For Dummies
+
+A ComfyUI custom node pack that adds a ChatGPT-style chat at `/dummies/`. You describe what you want in plain language; an LLM picks or builds the workflow, chooses every parameter, runs it on your ComfyUI server, looks at the result, and explains it.
+
+Inspired by [ComfyUI-Copilot](https://github.com/ATH-MaaS/ComfyUI-Copilot), but with a dedicated chat page instead of an in-editor panel.
+
+## Features
+
+- Dedicated dark chat UI at `/dummies/`: conversation history sidebar, streaming replies, collapsible thinking and tool calls, live workflow progress.
+- Attachments (images, video, text files) by button, drag-and-drop or paste. Images and videos are placed in ComfyUI's `input/` folder so workflows can load them.
+- The LLM can create, edit and run workflows, and decides which workflow to run and all of its parameters.
+- Tools: `list_workflows`, `read_workflow`, `save_workflow`, `edit_workflow`, `run_workflow`, `search_nodes`, `get_node_info`, `list_models`, `search_templates`, `search_comfy_hub`, `list_files`, `read_file`, `view_image`, `view_video`, `fetch_url`, `download_url`, `web_search` (DuckDuckGo).
+- Any endpoint speaking OpenAI Chat Completions, OpenAI Responses or Anthropic Messages.
+- The ComfyUI editor gets a light-blue "Chat (For Dummies)" button. On first visit a modal asks whether to go to the chat (yes / no / remember my choice).
+
+## Install
+
+Clone into `ComfyUI/custom_nodes/`, install `requirements.txt` into ComfyUI's environment, restart ComfyUI, then open `http://<host>:8188/dummies/` and add a model endpoint under Settings.
+
+`./deploy.sh <host> --restart` rsyncs to a remote ComfyUI and restarts its `comfyui.service` user unit.
+
+## Notes
+
+- Data (settings, conversations, attachments) lives in `ComfyUI/user/for-dummies/`. API keys are stored in `settings.json` (mode 0600) and never sent back to the browser.
+- Workflows created by the assistant are stored in API format there and exported to `user/default/workflows/ForDummies/` so they open in the editor.
+- `view_video` needs `ffmpeg`/`ffprobe`. Native video input is used when the endpoint is marked as supporting it; otherwise frames are sampled.
+
+## Testing
+
+`python tests/e2e.py <comfy_base_url> "<prompt>" [attachments...]` drives a live conversation and prints the tool trace.
