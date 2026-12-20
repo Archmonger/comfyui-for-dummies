@@ -3,6 +3,11 @@ name = "comfyui-for-dummies"
 description = "A ChatGPT-style assistant that builds and runs ComfyUI workflows for you."
 version = "0.1.0"
 license = { text = "MIT" }
+readme = "README.md"
+authors = [{ name = "Mark Bakhit" }]
+
+[project.urls]
+Repository = "https://github.com/Archmonger/comfyui-for-dummies"
 requires-python = ">=3.10"
 dependencies = ["aiohttp", "beautifulsoup4", "Pillow"]
 

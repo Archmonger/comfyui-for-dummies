@@ -3,7 +3,8 @@ Configures a b-line endpoint if none exists, sends a message, and prints the eve
 import json, sys, time, urllib.request, mimetypes, uuid
 
 BASE = sys.argv[1].rstrip("/"); PROMPT = sys.argv[2]; FILES = sys.argv[3:]
-LLM = "http://specter-nebula:8104/v1"
+import os
+LLM = os.environ.get("E2E_LLM_BASE_URL", "http://localhost:8000/v1")  # OpenAI-compatible endpoint used if none is configured
 
 def call(method, path, body=None, raw=None, headers=None):
     req = urllib.request.Request(BASE + "/simple/api" + path, method=method,

@@ -9,9 +9,13 @@ Inspired by [ComfyUI-Copilot](https://github.com/ATH-MaaS/ComfyUI-Copilot), but 
 - Dedicated dark chat UI at `/simple/`: conversation history sidebar, streaming replies, collapsible thinking and tool calls, live workflow progress.
 - Attachments (images, video, text files) by button, drag-and-drop or paste. Images and videos are placed in ComfyUI's `input/` folder so workflows can load them.
 - The LLM can create, edit and run workflows, and decides which workflow to run and all of its parameters.
-- Tools: `list_workflows`, `read_workflow`, `save_workflow`, `edit_workflow`, `run_workflow`, `search_nodes`, `get_node_info`, `list_models`, `search_templates`, `search_comfy_hub`, `list_files`, `read_file`, `view_image`, `view_video`, `fetch_url`, `download_url`, `web_search` (DuckDuckGo).
+- Tools: `list_workflows`, `read_workflow`, `save_workflow`, `edit_workflow`, `run_workflow`, `search_nodes`, `get_node_info`, `list_models`, `search_templates`, `search_comfy_hub`, `list_files`, `read_file`, `view_image`, `view_video`, `fetch_url`, `download_url`, `web_search` (DuckDuckGo), `huggingface_search`, `huggingface_files`, `huggingface_download`, and `delete_workflow` (off by default).
 - Any endpoint speaking OpenAI Chat Completions, OpenAI Responses or Anthropic Messages.
 - The ComfyUI editor gets a light-blue "Chat (For Dummies)" button. On first visit a modal asks whether to go to the chat (yes / no / remember my choice).
+
+## Security settings
+
+Settings → Security controls what the assistant may do: downloading models from Hugging Face (on), downloading content from URLs (on), deleting workflows (off), and web search (on). Disabled tools are hidden from the model and refuse if called. An optional Hugging Face token enables gated/private repos.
 
 ## Install
 
@@ -26,5 +30,7 @@ Clone into `ComfyUI/custom_nodes/`, install `requirements.txt` into ComfyUI's en
 - `view_video` needs `ffmpeg`/`ffprobe`. Native video input is used when the endpoint is marked as supporting it; otherwise frames are sampled.
 
 ## Testing
+
+Set `E2E_LLM_BASE_URL` to an OpenAI-compatible endpoint if none is configured yet, then:
 
 `python tests/e2e.py <comfy_base_url> "<prompt>" [attachments...]` drives a live conversation and prints the tool trace.
