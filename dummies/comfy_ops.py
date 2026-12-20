@@ -313,6 +313,15 @@ def _is_link(v: Any) -> bool:
 
 
 # ---------------------------------------------------------------- validation
+def _types_compatible(out_type: str, in_type: str) -> bool:
+    """ComfyUI types may be comma-joined unions (e.g. 'MESH,FILE_3D_GLB,...'); compatible if they share a member."""
+    if in_type == "COMBO":
+        return True
+    o = {x.strip() for x in out_type.split(",")}
+    i = {x.strip() for x in in_type.split(",")}
+    return "*" in o or "*" in i or bool(o & i)
+
+
 def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
     problems: list[str] = []
     if not isinstance(graph, dict) or not graph:
@@ -348,7 +357,7 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
                     else:
                         ot = outs[v[1]]
                         it = type_name(typ)
-                        if isinstance(ot, str) and ot != it and "*" not in (ot, it) and it != "COMBO":
+                        if isinstance(ot, str) and not _types_compatible(ot, it):
                             problems.append(f"Node {nid} ({ct}).{name}: expects {it} but node {v[0]} slot {v[1]} outputs {ot}.")
             elif isinstance(typ, list) and v not in typ:
                 shown = ", ".join(map(str, typ[:12])) + (" ..." if len(typ) > 12 else "")
