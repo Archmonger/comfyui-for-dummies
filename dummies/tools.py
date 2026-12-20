@@ -74,7 +74,7 @@ def specs() -> list[dict[str, Any]]:
     if not s.get("allow_web_search", True):
         hidden.add("web_search")
     if not s.get("memories_enabled", True):
-        hidden |= {"add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories"}
+        hidden |= {"add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories", "get_memory"}
     return [{"name": t.name, "description": t.description, "parameters": t.parameters}
             for t in REGISTRY.values() if t.name not in hidden]
 
@@ -763,6 +763,16 @@ async def t_list_memories(ctx, a):
     if not items:
         return ToolResult("No memories.")
     return ToolResult("\n".join(f"[{m['id']}] {m['text']}" for m in items))
+
+
+@tool("get_memory", "Read the current (latest) text of one memory by its id.",
+      {"id": {"type": "string"}}, ["id"])
+async def t_get_memory(ctx, a):
+    from . import memories
+    m = memories.get(a.get("id") or "")
+    if not m:
+        return err(f"No memory with id '{a.get('id')}'.")
+    return ToolResult(f"[{m['id']}] {m['text']}")
 
 
 @tool("search_memories",

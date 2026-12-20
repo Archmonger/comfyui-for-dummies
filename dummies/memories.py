@@ -57,6 +57,13 @@ def search(query: str, limit: int = 10) -> list[tuple[float, dict[str, Any]]]:
     return out[: max(1, limit)]
 
 
+def get(mid: str) -> dict[str, Any] | None:
+    for m in list_memories():
+        if m["id"] == mid.strip().strip("[]"):
+            return m
+    return None
+
+
 def add(text: str) -> dict[str, Any]:
     text = text.strip()[:MAX_LEN]
     with _lock:
