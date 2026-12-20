@@ -87,7 +87,7 @@ details[open] > summary::before { transform: rotate(90deg); }
 details .body { padding: 4px 12px 10px; color: var(--fg-dim); white-space: pre-wrap; word-break: break-word; max-height: 360px; overflow-y: auto; }
 details.tool .args { font-family: ui-monospace, monospace; font-size: 12px; color: var(--fg-dim); }
 details.tool .res { font-family: ui-monospace, monospace; font-size: 12px; margin-top: 8px; padding-top: 8px; border-top: 1px dashed var(--border); color: var(--fg); }
-details.tool.err > summary .st { color: var(--danger); } details.tool.ok > summary .st { color: var(--ok); }
+details.tool.err > summary .st { color: var(--danger); } details.tool.ok > summary .st { color: var(--fg-dim); }
 .tool .tname { color: var(--fg); font-weight: 600; }
 .tool .st { margin-left: auto; font-size: 12px; }
 .progressbar { height: 4px; background: #333; border-radius: 3px; margin: 4px 12px 10px; overflow: hidden; }
