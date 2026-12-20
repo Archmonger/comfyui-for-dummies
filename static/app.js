@@ -128,7 +128,9 @@ function handleEvent(ev) {
       const lab = $(".progress-label", d), bar = $(".progressbar", d);
       let t = ev.stage === "queued" ? "Queued…" : ev.stage === "starting" ? "Starting…" : `Running${ev.title ? ": " + ev.title : ""}`;
       if (ev.max) { t += ` — step ${ev.value}/${ev.max}`; bar.hidden = false; $("div", bar).style.width = `${(100 * ev.value) / ev.max}%`; }
-      lab.textContent = t; break;
+      lab.textContent = t;
+      const st = $(".st", d); if (st && !d.classList.contains("ok") && !d.classList.contains("err")) st.textContent = ev.max ? `${ev.value} of ${ev.max}` : ev.stage === "queued" ? "queued…" : "running…";
+      break;
     }
     case "tool_result": {
       const c = ensureAssistant();
@@ -509,7 +511,7 @@ function openSettings() {
   loadMemories(); $("#set-rev-on").checked = !!draft.auto_review_memories; $("#set-rev-timeout").value = draft.memory_review_timeout || 120;
   $("#set-rev-ep").innerHTML = `<option value="">Follows conversation (last model used)</option>` + (draft.endpoints || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name || e.model)}</option>`).join("");
   $("#set-rev-ep").value = draft.memory_reviewer_endpoint || "";
-  $("#set-mem-on").checked = draft.memories_enabled !== false; $("#set-hf-allow").checked = draft.allow_hf_downloads !== false; $("#set-del-wf").checked = !!draft.allow_delete_workflows; $("#set-web-allow").checked = draft.allow_web_search !== false; $("#set-url-allow").checked = draft.allow_url_downloads !== false; $("#set-hf-token").value = draft.hf_token || ""; $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
+  $("#set-mem-on").checked = draft.memories_enabled !== false; $("#set-hf-allow").checked = draft.allow_hf_downloads !== false; $("#set-del-wf").checked = !!draft.allow_delete_workflows; $("#set-del-model").checked = !!draft.allow_delete_models; $("#set-web-allow").checked = draft.allow_web_search !== false; $("#set-url-allow").checked = draft.allow_url_downloads !== false; $("#set-hf-token").value = draft.hf_token || ""; $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
   $("#set-gal").value = draft.gallery_page_size ?? 30; showSection("models");
   $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
 }
@@ -572,7 +574,7 @@ $("#settings-save").onclick = async () => {
   draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 100; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
   draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
   draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
-  draft.auto_review_memories = $("#set-rev-on").checked; draft.memory_reviewer_endpoint = $("#set-rev-ep").value; draft.memory_review_timeout = Math.max(10, +$("#set-rev-timeout").value || 120); draft.memories_enabled = $("#set-mem-on").checked; draft.allow_hf_downloads = $("#set-hf-allow").checked; draft.allow_delete_workflows = $("#set-del-wf").checked; draft.allow_web_search = $("#set-web-allow").checked; draft.allow_url_downloads = $("#set-url-allow").checked; draft.hf_token = $("#set-hf-token").value.trim(); draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.embed_in_tools = $("#set-embed").checked; draft.expand_reasoning = $("#set-exp-think").checked;
+  draft.auto_review_memories = $("#set-rev-on").checked; draft.memory_reviewer_endpoint = $("#set-rev-ep").value; draft.memory_review_timeout = Math.max(10, +$("#set-rev-timeout").value || 120); draft.memories_enabled = $("#set-mem-on").checked; draft.allow_hf_downloads = $("#set-hf-allow").checked; draft.allow_delete_workflows = $("#set-del-wf").checked; draft.allow_delete_models = $("#set-del-model").checked; draft.allow_web_search = $("#set-web-allow").checked; draft.allow_url_downloads = $("#set-url-allow").checked; draft.hf_token = $("#set-hf-token").value.trim(); draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.embed_in_tools = $("#set-embed").checked; draft.expand_reasoning = $("#set-exp-think").checked;
   draft.gallery_page_size = Math.min(500, Math.max(5, +$("#set-gal").value || 30));
   const bad = draft.endpoints.findIndex((x) => !(+x.context_window > 0));
   if (bad >= 0) { epIndex = bad; showSection("models"); renderEndpoints(); $("#settings-status").textContent = "Set a context window for this model."; return; }

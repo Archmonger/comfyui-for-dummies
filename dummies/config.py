@@ -21,6 +21,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_hf_downloads": True,
     "allow_url_downloads": True,
     "allow_delete_workflows": False,
+    "allow_delete_models": False,
     "allow_web_search": True,
     "memories_enabled": True,
     "auto_review_memories": False,

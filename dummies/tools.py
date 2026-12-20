@@ -69,6 +69,8 @@ def specs() -> list[dict[str, Any]]:
         hidden |= {"download_url"}
     if not s.get("allow_delete_workflows", False):
         hidden.add("delete_workflow")
+    if not s.get("allow_delete_models", False):
+        hidden.add("delete_model")
     if not s.get("allow_web_search", True):
         hidden.add("web_search")
     if not s.get("memories_enabled", True):
@@ -416,6 +418,25 @@ async def t_list_models(ctx, a):
     q = (a.get("search") or "").lower()
     files = [f for f in files if q in f.lower()]
     return ToolResult("\n".join(files[:300]) or "No models found.")
+
+
+@tool("delete_model", "Permanently delete a model file from the server's models folder (folder + filename from list_models). Cannot be undone.",
+      {"folder": {"type": "string"}, "filename": {"type": "string"}}, ["folder", "filename"])
+async def t_delete_model(ctx, a):
+    if not _setting("allow_delete_models", False):
+        return err("Deleting models is disabled in Settings > Security.")
+    import folder_paths  # type: ignore
+    folder, fn = a["folder"], a["filename"]
+    if folder not in (folder_paths.folder_names_and_paths or {}):
+        return err(f"Unknown model folder '{folder}'.")
+    for base in folder_paths.get_folder_paths(folder):
+        root = Path(base).resolve()
+        p = (root / fn).resolve()
+        if root in p.parents and p.is_file():
+            size = p.stat().st_size
+            p.unlink()
+            return ToolResult(f"Deleted {folder}/{fn} ({size / 1e6:.0f} MB).")
+    return err(f"{folder}/{fn} not found.")
 
 
 @tool("search_templates",
