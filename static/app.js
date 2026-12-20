@@ -275,7 +275,7 @@ async function refreshList() {
   state.convs = await api("/conversations");
   const list = $("#conv-list"); list.innerHTML = "";
   const q = ($("#search-input").value || "").toLowerCase();
-  let convs = state.convs.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!ui.running || c.running) && (ui.archived || !c.archived || c.id === state.cid));
+  let convs = state.convs.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!ui.running || c.running) && (ui.archived || !c.archived));
   if (ui.sort === "oldest") convs = [...convs].reverse();
   else if (ui.sort === "alpha") convs = [...convs].sort((a, b) => a.title.localeCompare(b.title));
   for (const c of convs) {
