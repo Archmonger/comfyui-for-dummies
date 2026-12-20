@@ -97,7 +97,7 @@ function handleEvent(ev) {
       const d = c.tools[ev.id];
       if (d) {
         d.classList.add(ev.is_error ? "err" : "ok");
-        $(".st", d).textContent = ev.is_error ? `✗ failed` : `✓ ${ev.seconds ?? ""}s`;
+        $(".st", d).textContent = ev.is_error ? `✗ failed` : `${ev.seconds ?? ""}s`;
         $(".res", d).textContent = ev.text.slice(0, 4000);
         $(".progress-label", d).remove(); $(".progressbar", d).remove();
         if (ev.display?.length) {
