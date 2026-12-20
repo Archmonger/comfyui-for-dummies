@@ -1,8 +1,8 @@
 # ComfyUI For Dummies
 
-A ComfyUI custom node pack that adds a ChatGPT-style chat at `/simple/`. You describe what you want in plain language; an LLM picks or builds the workflow, chooses every parameter, runs it on your ComfyUI server, looks at the result, and explains it.
+A ComfyUI custom node pack that adds a ChatGPT-style chat at `/simple/`. You describe what you want in plain language; no need to know anything about ComfyUI at all. Your selected LLM builds the workflow, downloads the AI models, chooses every parameter, runs it on your ComfyUI server, inspects the results for quality, and explains it.
 
-Inspired by [ComfyUI-Copilot](https://github.com/ATH-MaaS/ComfyUI-Copilot), but with a dedicated chat page instead of an in-editor panel.
+Turn your ComfyUI into an autonomous end-to-end experience with zero technical knowledge required!
 
 <p align="center">
   <img src="docs/chat.png" width="49%" alt="Chat">
