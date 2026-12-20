@@ -381,4 +381,4 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
 .conv.archived .name { color: #8a8a8a; }
 .conv.archived.active .name { color: #a0a0a0; }
 
-body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: none; }
+body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: 95%; }
