@@ -129,6 +129,12 @@ def add_message(cid: str, role: str, body: dict[str, Any]) -> int:
     return int(cur.lastrowid)
 
 
+def update_message(mid: int, body: dict[str, Any]) -> None:
+    db = _db()
+    db.execute("UPDATE messages SET body=? WHERE id=?", (json.dumps(body, ensure_ascii=False), mid))
+    db.commit()
+
+
 def get_messages(cid: str) -> list[dict[str, Any]]:
     rows = _db().execute("SELECT * FROM messages WHERE conv_id=? ORDER BY id", (cid,)).fetchall()
     out = []

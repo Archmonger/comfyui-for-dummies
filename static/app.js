@@ -193,6 +193,44 @@ function pinBottom() {
   messagesEl.addEventListener("touchmove", stop, { once: true, passive: true });
 }
 
+function addReview(m) {
+  const wrap = el("div", "msg assistant");
+  const d = el("details", "tool review " + (m.status === "running" ? "" : m.status === "done" ? "ok" : "err"));
+  d.dataset.rid = m.id;
+  const st = m.status === "running" ? "reviewing…" : m.status === "done" ? `${m.seconds ?? ""}s` : m.status;
+  const n = (m.actions || []).length;
+  const brief = m.status === "running" ? "looking for lessons and preferences" : n ? `${n} memory change${n > 1 ? "s" : ""}` : "nothing to save";
+  d.innerHTML = `<summary><span class="tic"><svg class="g-main" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 4-5 4"/><path d="M12 17h7"/></svg><svg class="g-chev" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span><span class="tname">Memory auto review</span><span class="brief">${esc(brief)}</span><span class="st">${esc(st)}</span></summary><div class="body"></div>`;
+  const body = $(".body", d);
+  body.appendChild(el("div", "args", `Reviewer model: ${esc(m.model || "?")} · ${m.memories_seen ?? 0} existing memories shown`));
+  (m.steps || []).forEach((s, i) => {
+    const blk = el("div", "res");
+    if (s.text) blk.appendChild(el("div", "", `<b>Response ${i + 1}:</b> ` + esc(s.text)));
+    (s.calls || []).forEach((c) => blk.appendChild(el("div", c.is_error ? "err" : "", `<b>Action:</b> ${esc(c.name)} ${esc(JSON.stringify(c.args))}<br>→ ${esc(c.result || "")}`)));
+    if (!s.text && !(s.calls || []).length) blk.appendChild(el("div", "", `<b>Response ${i + 1}:</b> (no changes)`));
+    body.appendChild(blk);
+  });
+  if (m.error) body.appendChild(el("div", "res err", esc(m.error)));
+  if (m.status === "timeout") body.appendChild(el("div", "res err", "Stopped: the reviewer timed out."));
+  wrap.appendChild(d);
+  const prev = messagesEl.querySelector(`details[data-rid="${m.id}"]`);
+  if (prev) { d.open = prev.open; prev.closest(".msg").replaceWith(wrap); } else { $("#empty")?.remove(); messagesEl.appendChild(wrap); }
+  scrollDown();
+}
+
+// Background reviews run while the chat is idle: refresh the open chat when a review appears or changes.
+setInterval(async () => {
+  if (!state.cid || state.running || document.hidden) return;
+  try {
+    const c = await api(`/conversations/${state.cid}`);
+    if (c.running) return;
+    const sig = (c.messages || []).filter((m) => m.role === "review").map((m) => m.id + m.status + (m.steps || []).length).join("|");
+    if (state.reviewSig === undefined || state.reviewSig === sig) { state.reviewSig = sig; return; }
+    state.reviewSig = sig;
+    for (const m of c.messages) if (m.role === "review") addReview(m);
+  } catch (e) {}
+}, 4000);
+
 function replayPersisted(msgs) {
   messagesEl.innerHTML = ""; state.cur = null;
   if (!msgs.length) { messagesEl.appendChild(emptyState()); return; }
@@ -206,6 +244,7 @@ function replayPersisted(msgs) {
       handleEvent({ type: "assistant_end" });
     } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, present: m.present, seconds: m.seconds });
     else if (m.role === "summary") addCompaction(m.text);
+    else if (m.role === "review") { state.cur = null; addReview(m); }
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
   state.cur = null;
@@ -273,7 +312,7 @@ function newChat() {
 async function openConv(id) {
   state.streamToken++; showView("chat");
   const c = await api(`/conversations/${id}`);
-  state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
+  state.reviewSig = undefined; state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
   replayPersisted(c.messages);
   pinBottom();
   setRunning(c.running);

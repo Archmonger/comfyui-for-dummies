@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import re
+import time
 from typing import Any
 
 from . import config, memories, store, tools
@@ -42,8 +43,10 @@ def schedule(conv_id: str, ep: dict[str, Any], delay: float = IDLE_SECONDS) -> N
 def _transcript(cid: str) -> tuple[str, int]:
     lines, last = [], 0
     for m in store.get_messages(cid):
-        last = m["id"]
         r = m["role"]
+        if r == "review":
+            continue
+        last = m["id"]
         t = (m.get("text") or "").strip()
         if r == "user":
             lines.append("USER: " + t[:1500])
@@ -79,6 +82,10 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
         {"role": "user", "parts": [{"type": "text", "text": f"Existing memories:\n{mem_txt}\n\nChat transcript:\n{text}"}]},
     ]
     log: list[str] = []
+    steps: list[dict[str, Any]] = []
+    t0 = time.time()
+    body: dict[str, Any] = {"status": "running", "model": ep.get("model", ""), "memories_seen": len(existing), "steps": steps, "actions": log}
+    mid = store.add_message(conv_id, "review", body)
 
     async def loop() -> None:
         for _ in range(6):
@@ -90,6 +97,9 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
                 elif ev["type"] == "text":
                     out += ev["delta"]
             msgs.append({"role": "assistant", "text": out, "tool_calls": calls})
+            step = {"text": out.strip(), "calls": []}
+            steps.append(step)
+            store.update_message(mid, {**body, "seconds": round(time.time() - t0, 1)})
             if not calls:
                 return
             ctx = tools.ToolContext(conv_id, ep, _noop)
@@ -105,11 +115,19 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
                     except Exception as e:  # noqa: BLE001
                         res = tools.err(str(e))
                 msgs.append({"role": "tool", "id": c["id"], "name": c["name"], "text": res.text, "parts": []})
+                step["calls"].append({"name": c["name"], "args": c["args"], "result": res.text, "is_error": res.is_error})
+                store.update_message(mid, {**body, "seconds": round(time.time() - t0, 1)})
 
     try:
         await asyncio.wait_for(loop(), timeout)
-    except Exception as e:  # timeout / LLM errors: silently give up
-        log.append(f"stopped: {type(e).__name__}")
+        body["status"] = "done"
+    except asyncio.TimeoutError:
+        body["status"] = "timeout"
+    except Exception as e:  # LLM errors: give up quietly but show why
+        body["status"] = "error"
+        body["error"] = str(e)[:400]
+    body["seconds"] = round(time.time() - t0, 1)
+    store.update_message(mid, body)
     return log
 
 
