@@ -38,7 +38,9 @@
         <button class="side-link" id="open-settings"><svg class="ic" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="12" r="3"/><path d="M19.4 15a1.7 1.7 0 00.3 1.8l.1.1a2 2 0 11-2.8 2.8l-.1-.1a1.7 1.7 0 00-1.8-.3 1.7 1.7 0 00-1 1.5V21a2 2 0 11-4 0v-.1a1.7 1.7 0 00-1.1-1.5 1.7 1.7 0 00-1.8.3l-.1.1a2 2 0 11-2.8-2.8l.1-.1a1.7 1.7 0 00.3-1.8 1.7 1.7 0 00-1.5-1H3a2 2 0 110-4h.1a1.7 1.7 0 001.5-1.1 1.7 1.7 0 00-.3-1.8l-.1-.1a2 2 0 112.8-2.8l.1.1a1.7 1.7 0 001.8.3H9a1.7 1.7 0 001-1.5V3a2 2 0 114 0v.1a1.7 1.7 0 001 1.5 1.7 1.7 0 001.8-.3l.1-.1a2 2 0 112.8 2.8l-.1.1a1.7 1.7 0 00-.3 1.8V9a1.7 1.7 0 001.5 1H21a2 2 0 110 4h-.1a1.7 1.7 0 00-1.5 1z"/></svg><span class="lbl">Settings</span></button>
       </div>
     </aside>
+    <div id="side-backdrop"></div>
     <main id="main">
+      <button id="m-menu" class="icon-btn" title="Menu" aria-label="Menu"><svg class="ic" viewBox="0 0 24 24" width="22" height="22" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg></button>
       <section id="messages" aria-live="polite">
         <div id="empty">
           <h1>What would you like to create?</h1>
@@ -77,6 +79,7 @@
           <button type="button" data-sec="interface">Interface</button>
           <button type="button" data-sec="library">Library</button>
           <button type="button" data-sec="security">Security</button>
+          <button type="button" data-sec="memories">Memories</button>
         </nav>
         <div id="set-body">
           <section data-sec="models">
@@ -111,6 +114,10 @@
             <label class="field check"><input type="checkbox" id="set-del-wf"> <span>Allow deleting workflows<small>Gives the assistant a delete_workflow tool. Off by default.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-web-allow"> <span>Allow web search<small>Lets the assistant search the web with DuckDuckGo.</small></span></label>
             <label class="field">Hugging Face token <input id="set-hf-token" type="password" autocomplete="off" placeholder="hf_… (optional, for gated/private repos)"></label>
+          </section>
+          <section data-sec="memories" hidden>
+            <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
+            <div id="mem-list"></div>
           </section>
           <section data-sec="library" hidden>
             <label class="field">Max items shown per library page <input id="set-gal" type="number" min="5" max="500" step="5"></label>

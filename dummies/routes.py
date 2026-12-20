@@ -112,6 +112,16 @@ def register(routes: web.RouteTableDef) -> None:
         store.rename_conversation(cid, title)
         return _json({"title": title})
 
+    @routes.get("/simple/api/memories")
+    async def get_memories(request):
+        from . import memories
+        return _json(memories.list_memories())
+
+    @routes.delete("/simple/api/memories/{mid}")
+    async def del_memory(request):
+        from . import memories
+        return _json({"ok": memories.remove(request.match_info["mid"])})
+
     @routes.get("/simple/api/suggestions")
     async def suggestions(request):
         return _json(titles.cached_suggestions())

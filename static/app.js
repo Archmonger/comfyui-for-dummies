@@ -228,6 +228,16 @@ async function openConv(id) {
   refreshList();
 }
 
+async function loadMemories() {
+  const box = $("#mem-list"); const items = await api("/memories");
+  box.innerHTML = items.length ? "" : '<p class="hint">No memories yet.</p>';
+  for (const m of items) {
+    const row = el("div", "mem-row", `<span>${esc(m.text)}</span><button type="button" class="icon-btn" title="Remove">✕</button>`);
+    $("button", row).onclick = async () => { await api(`/memories/${m.id}`, { method: "DELETE" }); loadMemories(); };
+    box.appendChild(row);
+  }
+}
+
 function setRunning(r) {
   state.running = r;
   const b = $("#send-btn"); b.classList.toggle("stop", r); b.textContent = r ? "■" : "➤"; b.title = r ? "Stop" : "Send"; b.disabled = false;
@@ -286,7 +296,16 @@ $("#input").addEventListener("keydown", (e) => {
 });
 $("#send-btn").onclick = send;
 $("#new-chat").onclick = newChat;
-$("#toggle-sidebar").onclick = () => { const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); };
+const mobile = () => matchMedia("(max-width: 760px)").matches;
+const closeDrawer = () => $("#sidebar").classList.remove("open");
+$("#m-menu").onclick = () => $("#sidebar").classList.add("open");
+$("#side-backdrop").onclick = closeDrawer;
+$("#sidebar").addEventListener("click", (e) => {
+  if (!mobile()) return;
+  if (e.target.closest("#toggle-sidebar")) { closeDrawer(); return; }
+  if (e.target.closest(".conv, #new-chat, .btn-lib, .side-link")) closeDrawer();
+});
+$("#toggle-sidebar").onclick = () => { if (mobile()) return; const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); }; () => { const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); };
 if (localStorage.getItem("fd.collapsed")) $("#sidebar").classList.add("collapsed");
 $("#search-btn").onclick = () => {
   $("#sidebar").classList.remove("collapsed"); const i = $("#search-input"); i.hidden = !i.hidden;
@@ -395,7 +414,7 @@ function openSettings() {
   $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
   $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
   $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
-  $("#set-hf-allow").checked = draft.allow_hf_downloads !== false; $("#set-del-wf").checked = !!draft.allow_delete_workflows; $("#set-web-allow").checked = draft.allow_web_search !== false; $("#set-url-allow").checked = draft.allow_url_downloads !== false; $("#set-hf-token").value = draft.hf_token || ""; $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
+  loadMemories(); $("#set-hf-allow").checked = draft.allow_hf_downloads !== false; $("#set-del-wf").checked = !!draft.allow_delete_workflows; $("#set-web-allow").checked = draft.allow_web_search !== false; $("#set-url-allow").checked = draft.allow_url_downloads !== false; $("#set-hf-token").value = draft.hf_token || ""; $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
   $("#set-gal").value = draft.gallery_page_size ?? 30; showSection("models");
   $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
 }

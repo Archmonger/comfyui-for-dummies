@@ -1,0 +1,74 @@
+"""Tiny persistent memory store the assistant can read/write (lessons learned, user preferences)."""
+from __future__ import annotations
+
+import json
+import threading
+import time
+import uuid
+from typing import Any
+
+from .config import data_dir
+
+_lock = threading.Lock()
+MAX_LEN = 600
+
+
+def _path():
+    return data_dir() / "memories.json"
+
+
+def _load() -> list[dict[str, Any]]:
+    try:
+        return json.loads(_path().read_text("utf-8"))
+    except Exception:
+        return []
+
+
+def _save(items: list[dict[str, Any]]) -> None:
+    tmp = _path().with_suffix(".tmp")
+    tmp.write_text(json.dumps(items, indent=2, ensure_ascii=False), "utf-8")
+    tmp.replace(_path())
+
+
+def list_memories() -> list[dict[str, Any]]:
+    with _lock:
+        return _load()
+
+
+def add(text: str) -> dict[str, Any]:
+    text = text.strip()[:MAX_LEN]
+    with _lock:
+        items = _load()
+        m = {"id": uuid.uuid4().hex[:6], "text": text, "created": time.time()}
+        items.append(m)
+        _save(items)
+    return m
+
+
+def edit(mid: str, text: str) -> bool:
+    with _lock:
+        items = _load()
+        for m in items:
+            if m["id"] == mid:
+                m["text"] = text.strip()[:MAX_LEN]
+                _save(items)
+                return True
+    return False
+
+
+def remove(mid: str) -> bool:
+    with _lock:
+        items = _load()
+        new = [m for m in items if m["id"] != mid]
+        if len(new) == len(items):
+            return False
+        _save(new)
+    return True
+
+
+def prompt_block() -> str:
+    items = list_memories()
+    if not items:
+        return ""
+    return ("\n\nYour memories (saved by you or the user across chats; use add_memory/edit_memory/remove_memory to maintain them):\n"
+            + "\n".join(f"- [{m['id']}] {m['text']}" for m in items))

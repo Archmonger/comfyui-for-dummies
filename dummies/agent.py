@@ -12,6 +12,8 @@ from . import media, store, titles, tools
 from .config import load_settings
 from .llm import LLMError, stream_completion
 
+from . import memories  # noqa: E402
+
 SYSTEM_PROMPT = """You are ComfyUI For Dummies, a friendly assistant that makes ComfyUI easy for people who don't know how it works. \
 The user describes what they want (an image, a video, an edit, a transformation of something they attached) in plain language, \
 and YOU do the technical work: you choose the workflow, pick every parameter, run it on their ComfyUI server, check the result, and explain it simply.
@@ -157,7 +159,7 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any]) -> list[dic
     """Persisted messages -> neutral message list (with media re-encoded for the model)."""
     s = load_settings()
     extra = (s.get("extra_instructions") or "").strip()
-    system = SYSTEM_PROMPT + f"\nToday is {dt.date.today().isoformat()}." + (f"\n\nUser's standing instructions:\n{extra}" if extra else "")
+    system = SYSTEM_PROMPT + f"\nToday is {dt.date.today().isoformat()}." + (f"\n\nUser's standing instructions:\n{extra}" if extra else "") + memories.prompt_block()
     summary, history = _split_summary(history)
     if summary:
         system += "\n\nSummary of the earlier part of this conversation (older messages were compacted to save context):\n" + summary["text"]

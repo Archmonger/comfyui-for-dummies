@@ -715,6 +715,32 @@ async def t_hf_download(ctx, a):
     return ToolResult(f"Saved {folder}/{name} ({dest.stat().st_size / 1e6:.1f} MB). Use '{name}' in the matching loader node (refresh node definitions if it is not listed).")
 
 
+@tool("add_memory",
+      "Save a short durable note (a lesson learned, a user preference, a model/workflow tip) that will be shown to you in every future chat. "
+      "Keep it to one concise, self-contained sentence or two. Don't save secrets or one-off details.",
+      {"text": {"type": "string"}}, ["text"])
+async def t_add_memory(ctx, a):
+    from . import memories
+    if not (a.get("text") or "").strip():
+        return err("text is empty")
+    m = memories.add(a["text"])
+    return ToolResult(f"Saved memory [{m['id']}].")
+
+
+@tool("edit_memory", "Replace the text of an existing memory by its id (shown in brackets in your memories list).",
+      {"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"])
+async def t_edit_memory(ctx, a):
+    from . import memories
+    return ToolResult(f"Updated [{a['id']}].") if memories.edit(a["id"], a["text"]) else err(f"No memory with id '{a['id']}'.")
+
+
+@tool("remove_memory", "Delete a memory by its id when it is wrong, outdated or no longer useful.",
+      {"id": {"type": "string"}}, ["id"])
+async def t_remove_memory(ctx, a):
+    from . import memories
+    return ToolResult(f"Removed [{a['id']}].") if memories.remove(a["id"]) else err(f"No memory with id '{a['id']}'.")
+
+
 @tool("web_search", "Search the web with DuckDuckGo. Returns titles, URLs and snippets; follow up with fetch_url.",
       {"query": {"type": "string"}, "max_results": {"type": "integer"}}, ["query"])
 async def t_web_search(ctx, a):
