@@ -195,7 +195,7 @@ dialog { width: min(860px, 94vw); }
 .set-layout { display: flex; gap: 18px; min-height: 380px; }
 #set-nav { display: flex; flex-direction: column; gap: 2px; width: 150px; flex-shrink: 0; }
 #set-nav button { text-align: left; background: none; border: 0; border-radius: 8px; padding: 8px 12px; color: var(--fg-dim); }
-#set-nav button:hover { background: var(--bg-hover); color: var(--fg); }
+#set-nav button:hover { background: #2f3033; color: var(--fg); }
 #set-nav button.active { background: #2f3033; color: var(--fg); font-weight: 600; }
 #set-body { flex: 1; min-width: 0; max-height: 60vh; overflow-y: auto; padding-right: 6px; }
 #set-body section[hidden] { display: none; }
