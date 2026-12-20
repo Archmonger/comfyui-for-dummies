@@ -10,7 +10,7 @@ from . import config, memories, store, tools
 from .llm import stream_completion
 
 IDLE_SECONDS = 60
-MEMORY_TOOLS = ("add_memory", "edit_memory", "remove_memory")
+MEMORY_TOOLS = ("add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories")
 _timers: dict[str, asyncio.TimerHandle] = {}
 _reviewed: dict[str, int] = {}   # conv_id -> last message id already reviewed
 

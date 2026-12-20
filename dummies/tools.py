@@ -74,7 +74,7 @@ def specs() -> list[dict[str, Any]]:
     if not s.get("allow_web_search", True):
         hidden.add("web_search")
     if not s.get("memories_enabled", True):
-        hidden |= {"add_memory", "edit_memory", "remove_memory"}
+        hidden |= {"add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories"}
     return [{"name": t.name, "description": t.description, "parameters": t.parameters}
             for t in REGISTRY.values() if t.name not in hidden]
 
@@ -748,6 +748,36 @@ async def t_add_memory(ctx, a):
         return err("text is empty")
     m = memories.add(a["text"])
     return ToolResult(f"Saved memory [{m['id']}].")
+
+
+@tool("list_memories",
+      "List saved memories (id and text), newest last. Use limit=-1 (default) for all of them, or a positive number for only the most recent N.",
+      {"limit": {"type": "integer", "description": "-1 for all (default), or the number of most recent memories to return."}}, [])
+async def t_list_memories(ctx, a):
+    from . import memories
+    items = memories.list_memories()
+    lim = a.get("limit", -1)
+    lim = -1 if lim is None else int(lim)
+    if lim >= 0:
+        items = items[-lim:] if lim else []
+    if not items:
+        return ToolResult("No memories.")
+    return ToolResult("\n".join(f"[{m['id']}] {m['text']}" for m in items))
+
+
+@tool("search_memories",
+      "Fuzzy-search saved memories. Matches approximately (typos, word stems, partial phrases) and returns the best matches with a 0-1 score.",
+      {"approximate_string_match": {"type": "string", "description": "Text to look for, matched approximately."},
+       "limit": {"type": "integer", "description": "Max results (default 10)."}}, ["approximate_string_match"])
+async def t_search_memories(ctx, a):
+    from . import memories
+    q = (a.get("approximate_string_match") or "").strip()
+    if not q:
+        return err("approximate_string_match is empty")
+    res = memories.search(q, int(a.get("limit") or 10))
+    if not res:
+        return ToolResult("No matching memories.")
+    return ToolResult("\n".join(f"[{m['id']}] ({s:.2f}) {m['text']}" for s, m in res))
 
 
 @tool("edit_memory", "Replace the text of an existing memory by its id (shown in brackets in your memories list).",

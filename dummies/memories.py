@@ -35,6 +35,28 @@ def list_memories() -> list[dict[str, Any]]:
         return _load()
 
 
+def search(query: str, limit: int = 10) -> list[tuple[float, dict[str, Any]]]:
+    """Approximate (fuzzy) search: best of substring hit, token overlap and difflib similarity per memory."""
+    import difflib
+    import re
+    q = query.lower().strip()
+    qt = set(re.findall(r"\w+", q))
+    out: list[tuple[float, dict[str, Any]]] = []
+    for m in list_memories():
+        t = m["text"].lower()
+        tt = set(re.findall(r"\w+", t))
+        score = 1.0 if q and q in t else 0.0
+        if qt:
+            # token overlap, with fuzzy per-token matching so typos/stems still count
+            hit = sum(1 for w in qt if w in tt or difflib.get_close_matches(w, tt, n=1, cutoff=0.8))
+            score = max(score, 0.9 * hit / len(qt))
+        score = max(score, difflib.SequenceMatcher(None, q, t).ratio())
+        if score >= 0.3:
+            out.append((score, m))
+    out.sort(key=lambda x: -x[0])
+    return out[: max(1, limit)]
+
+
 def add(text: str) -> dict[str, Any]:
     text = text.strip()[:MAX_LEN]
     with _lock:
