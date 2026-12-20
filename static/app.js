@@ -141,6 +141,20 @@ function addUser(m) {
   messagesEl.appendChild(w); scrollDown(true);
 }
 
+// After opening a chat, stay at the bottom while lazy media loads and changes the layout height.
+function pinBottom() {
+  const jump = () => { messagesEl.style.scrollBehavior = "auto"; messagesEl.scrollTop = messagesEl.scrollHeight; messagesEl.style.scrollBehavior = ""; };
+  jump();
+  let active = true;
+  const onLoad = () => active && jump();
+  messagesEl.addEventListener("load", onLoad, true);
+  messagesEl.addEventListener("loadedmetadata", onLoad, true);
+  const stop = () => { active = false; messagesEl.removeEventListener("load", onLoad, true); messagesEl.removeEventListener("loadedmetadata", onLoad, true); };
+  setTimeout(stop, 4000);
+  messagesEl.addEventListener("wheel", stop, { once: true, passive: true });
+  messagesEl.addEventListener("touchmove", stop, { once: true, passive: true });
+}
+
 function replayPersisted(msgs) {
   messagesEl.innerHTML = ""; state.cur = null;
   if (!msgs.length) { messagesEl.appendChild(emptyState()); return; }
@@ -223,6 +237,7 @@ async function openConv(id) {
   const c = await api(`/conversations/${id}`);
   state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
   replayPersisted(c.messages);
+  pinBottom();
   setRunning(c.running);
   if (c.running) streamRun(id, 0);
   refreshList();
