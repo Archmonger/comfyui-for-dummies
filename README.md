@@ -1,6 +1,8 @@
 # ComfyUI For Dummies
 
-A ComfyUI custom node pack that adds a ChatGPT-style chat at `/simple/`. You describe what you want in plain language; no need to know anything about ComfyUI at all. Your selected LLM builds the workflow, downloads the AI models, chooses every parameter, runs it on your ComfyUI server, inspects the results for quality, and explains it.
+A ComfyUI custom node pack that adds a ChatGPT-style interface, accessible via a ComfyUI shortcut button (light-blue "Dummies" button in the sidebar).
+
+You describe what you want in plain language; no need to know anything about ComfyUI at all. Your configured AI agent will build the workflow, download AI models, choose every parameter, generate output, inspects for quality, and explain it.
 
 Turn your ComfyUI into an autonomous end-to-end experience with zero technical knowledge required!
 
@@ -38,7 +40,7 @@ Alternatively, `git clone` this repository into `ComfyUI/custom_nodes/` and `pip
 
 ## Security settings
 
-Settings → Security controls what the assistant may do: downloading models from Hugging Face (on), downloading content from URLs (on), deleting workflows (off), and web search (on). Memories can be turned off separately. Disabled tools are hidden from the model and refuse if called. An optional Hugging Face token enables gated/private repos.
+Settings → Security controls what the assistant may do: downloading models from Hugging Face (on), downloading content from URLs (on), deleting workflows (off), and web search (on). Memories can be turned off separately. Disabled tools are hidden from the model and refused if called. An optional Hugging Face token enables faster download speeds and access to your private repositories.
 
 ## Deploying from source
 
@@ -48,7 +50,7 @@ Settings → Security controls what the assistant may do: downloading models fro
 
 - Data (settings, conversations, attachments) lives in `ComfyUI/user/for-dummies/`. API keys are stored in `settings.json` (mode 0600) and never sent back to the browser.
 - Workflows created by the assistant are stored in API format there and exported to `user/default/workflows/ForDummies/` so they open in the editor.
-- `view_video` needs `ffmpeg`/`ffprobe`. Native video input is used when the endpoint is marked as supporting it; otherwise frames are sampled.
+- `view_video` needs `ffmpeg`/`ffprobe` to sample frames. Native video input is used when the LLM endpoint is marked as supporting it; otherwise frames are sampled.
 
 ## Testing
 
