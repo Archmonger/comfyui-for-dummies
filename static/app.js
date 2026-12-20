@@ -191,7 +191,7 @@ messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-
 
 // ------------------------------------------------------------------ conversations
 const ui = { sort: localStorage.getItem("fd.sort") || "recent", running: false };
-const setTitle = (t) => { document.title = t ? `${t} · ComfyUI` : "ComfyUI"; };
+const setTitle = (t) => { document.title = t ? `${t} · ComfyUI` : "ComfyUI"; const m = document.querySelector("#m-title"); if (m) m.textContent = t || "ComfyUI"; };
 async function refreshList() {
   state.convs = await api("/conversations");
   const list = $("#conv-list"); list.innerHTML = "";
@@ -537,3 +537,5 @@ async function openGallery(kind, page = 1) {
   }
 }
 document.querySelectorAll("[data-gal]").forEach((b) => (b.onclick = () => openGallery(b.dataset.gal)));
+
+if (matchMedia("(max-width: 760px)").matches) document.activeElement?.blur?.();

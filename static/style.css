@@ -338,3 +338,26 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
   #composer .dd-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #composer textarea { min-width: 0; }
 }
+
+/* mobile v2 */
+#m-bar { display: none; }
+@media (max-width: 760px) {
+  #m-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; height: 48px; padding: 0 8px; background: var(--bg); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+  #m-menu { position: static; display: flex; }
+  #m-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
+  #messages { padding-top: 8px; }
+  #composer-wrap .hint { display: none; }
+  #composer { display: grid; grid-template-columns: auto 1fr auto; align-items: center; border-radius: 20px; }
+  #composer textarea { grid-column: 1 / -1; grid-row: 1; width: 100%; box-sizing: border-box; min-height: 44px; overflow-wrap: anywhere; }
+  #composer:focus-within textarea { min-height: 38vh; }
+  #attach-btn { grid-column: 1; grid-row: 2; }
+  #endpoint-select { grid-column: 2; grid-row: 2; min-width: 0; max-width: 100%; justify-self: start; }
+  #send-btn { grid-column: 3; grid-row: 2; }
+  .set-layout { flex-direction: column; }
+  #set-nav { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; width: 100%; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
+  #set-nav button { white-space: nowrap; flex-shrink: 0; }
+  .set-layout { min-height: 0; gap: 10px; }
+  #gal-grid { padding: 10px 12px 20px; }
+  #gallery header { padding-left: 12px; padding-right: 12px; }
+}
+@media (max-width: 760px) { dialog .row, dialog .grid2, dialog .two { grid-template-columns: 1fr; flex-direction: column; } dialog input, dialog select { max-width: 100%; box-sizing: border-box; } }
