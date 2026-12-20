@@ -33,7 +33,19 @@ function mediaBlock(items) {
 }
 function openLightbox(url) {
   const lb = $("#lightbox"); lb.innerHTML = ""; const i = el("img"); i.src = url; lb.appendChild(i); lb.hidden = false;
-  lb.onclick = () => (lb.hidden = true);
+  lb.classList.remove("zoomed"); let last = 0, timer = null;
+  lb.onclick = (e) => {
+    const now = Date.now();
+    if (now - last < 300) {  // double tap/click: toggle zoom around the tapped point
+      clearTimeout(timer); last = 0;
+      const zoomed = lb.classList.toggle("zoomed");
+      if (zoomed) { requestAnimationFrame(() => { lb.scrollLeft = (lb.scrollWidth - lb.clientWidth) * (e.clientX / innerWidth); lb.scrollTop = (lb.scrollHeight - lb.clientHeight) * (e.clientY / innerHeight); }); }
+      else { lb.scrollLeft = 0; lb.scrollTop = 0; }
+      return;
+    }
+    last = now;
+    timer = setTimeout(() => { if (!lb.classList.contains("zoomed")) lb.hidden = true; }, 300);
+  };
 }
 
 function ensureAssistant() {

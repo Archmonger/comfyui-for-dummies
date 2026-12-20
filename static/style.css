@@ -368,3 +368,8 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
   #composer .dd, #composer .dd-btn.dd-inline { max-width: 100%; }
   #composer textarea { transition: min-height .25s ease, height .25s ease; }
 }
+
+/* lightbox double-tap zoom */
+#lightbox { touch-action: manipulation; }
+#lightbox.zoomed { display: block; overflow: auto; cursor: zoom-out; -webkit-overflow-scrolling: touch; }
+#lightbox.zoomed img { max-width: none; max-height: none; width: 250vw; height: auto; display: block; }
