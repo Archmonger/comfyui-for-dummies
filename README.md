@@ -34,7 +34,7 @@ Alternatively, `git clone` this repository into `ComfyUI/custom_nodes/` and `pip
 - Memories: the assistant can save short notes (lessons learned, your preferences) that are included in every chat. Manage or disable them under Settings → Memories.
 - Responsive layout: works on phones, with a slide-out sidebar, an expanding input and double-tap zoom on images.
 - Any endpoint speaking OpenAI Chat Completions, OpenAI Responses or Anthropic Messages.
-- The ComfyUI editor gets a light-blue "Chat (For Dummies)" button. On first visit a modal asks whether to go to the chat (yes / no / remember my choice).
+- The ComfyUI editor gets a light-blue "Dummies" button.
 
 ## Security settings
 
