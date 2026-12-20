@@ -65,7 +65,7 @@ function handleEvent(ev) {
     case "reasoning": {
       const c = ensureAssistant();
       if (!c.think) {
-        c.think = el("details", "think", `<summary>💭 Thinking…</summary><div class="body"></div>`);
+        c.think = el("details", "think", `<summary>💭 Thinking…</summary><div class="body"></div>`); if (state.settings?.expand_reasoning) c.think.open = true;
         c.root.appendChild(c.think);
       }
       c.thinkText += ev.delta; $(".body", c.think).textContent = c.thinkText;
@@ -79,7 +79,7 @@ function handleEvent(ev) {
     case "tool_call": {
       const c = ensureAssistant();
       if (c.bubble) c.bubble.classList.remove("cursor");
-      const d = el("details", "tool");
+      const d = el("details", "tool"); if (state.settings?.expand_tool_calls) d.open = true;
       d.innerHTML = `<summary><span>🔧</span><span class="tname">${esc(ev.name)}</span><span class="brief">${esc(brief(ev.args))}</span><span class="st">running…</span></summary>
         <div class="body"><div class="args">${esc(JSON.stringify(ev.args, null, 2))}</div><div class="res"></div></div>
         <div class="progress-label"></div><div class="progressbar" hidden><div></div></div>`;
@@ -152,6 +152,10 @@ function emptyState() {
     <div class="suggestions"><button data-s="Make a cinematic photo of a lighthouse on a stormy coast at sunset">🖼️ A cinematic lighthouse photo</button>
     <button data-s="Make a 5 second video of a paper boat sailing down a rainy street">🎬 A short video clip</button>
     <button data-s="What image and video models do I have installed, and what are they good at?">📦 What can my setup do?</button></div>`;
+  if (state.settings?.auto_suggestions !== false) api("/suggestions").then((items) => {
+    if (!items.length || !e.isConnected) return;
+    $(".suggestions", e).innerHTML = items.map((i) => `<button data-s="${esc(i.prompt)}" title="${esc(i.prompt)}">✨ ${esc(i.label)}</button>`).join("");
+  }).catch(() => {});
   return e;
 }
 messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-s]"); if (b) { $("#input").value = b.dataset.s; send(); } });
@@ -168,6 +172,7 @@ async function refreshList() {
   else if (ui.sort === "alpha") convs = [...convs].sort((a, b) => a.title.localeCompare(b.title));
   for (const c of convs) {
     const row = el("div", "conv" + (c.id === state.cid ? " active" : ""));
+    row.title = c.title;
     row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
     row.onclick = () => openConv(c.id);
     const rename = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) setTitle(t); } };
@@ -175,9 +180,15 @@ async function refreshList() {
     row.ondblclick = rename;
     $(".x", row).onclick = (e) => {
       e.stopPropagation(); document.querySelectorAll(".conv-menu").forEach((m) => m.remove());
-      const m = el("div", "conv-menu"); m.innerHTML = '<button class="ren">Rename</button><button class="del">Delete</button>';
+      const m = el("div", "conv-menu"); m.innerHTML = '<button class="ren">Rename</button><button class="auto">Auto rename</button><button class="del">Delete</button>';
       const r = e.currentTarget.getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = r.bottom + 4 + "px";
-      $(".ren", m).onclick = () => { m.remove(); rename(); }; $(".del", m).onclick = () => { m.remove(); del(); };
+      $(".ren", m).onclick = () => { m.remove(); rename(); };
+      $(".auto", m).onclick = async () => {
+        m.remove(); row.classList.add("renaming");
+        try { const r = await api(`/conversations/${c.id}/auto-rename`, { method: "POST", body: { endpoint_id: state.settings.active_endpoint } }); if (c.id === state.cid) setTitle(r.title); }
+        catch (err) { alert(err.message); }
+        refreshList();
+      }; $(".del", m).onclick = () => { m.remove(); del(); };
       document.body.appendChild(m); setTimeout(() => document.addEventListener("click", () => m.remove(), { once: true }));
     };
     list.appendChild(row);
@@ -185,6 +196,7 @@ async function refreshList() {
 }
 
 function newChat() {
+  showView("chat");
   state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
   setTitle(""); history.replaceState(null, "", location.pathname);
@@ -192,7 +204,7 @@ function newChat() {
 }
 
 async function openConv(id) {
-  state.streamToken++;
+  state.streamToken++; showView("chat");
   const c = await api(`/conversations/${id}`);
   state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
   replayPersisted(c.messages);
@@ -252,7 +264,11 @@ async function send() {
 
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
 $("#input").addEventListener("input", autosize);
-$("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$("#input").addEventListener("keydown", (e) => { 
+  if (e.key !== "Enter" || e.isComposing) return;
+  const enterSends = state.settings?.send_on_enter !== false;
+  if (enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+});
 $("#send-btn").onclick = send;
 $("#new-chat").onclick = newChat;
 $("#toggle-sidebar").onclick = () => { const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); };
@@ -317,8 +333,17 @@ function openSettings() {
   if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
   epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
   $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-tokens").value = draft.max_output_tokens;
+  $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
+  $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
+  $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-exp-think").checked = !!draft.expand_reasoning;
+  $("#set-gal").value = draft.gallery_limit ?? 300; showSection("models");
   $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
 }
+function showSection(name) {
+  document.querySelectorAll("#set-body > section").forEach((x) => (x.hidden = x.dataset.sec !== name));
+  document.querySelectorAll("#set-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sec === name));
+}
+document.querySelectorAll("#set-nav button").forEach((b) => (b.onclick = () => showSection(b.dataset.sec)));
 const blankEndpoint = () => ({ id: Math.random().toString(36).slice(2, 12), name: "My model", api_format: "openai_chat", base_url: "", api_key: "", model: "", reasoning_effort: "", supports_images: true, supports_video: false });
 $("#open-settings").onclick = openSettings;
 $("#settings-cancel").onclick = () => $("#settings-dialog").close();
@@ -359,6 +384,10 @@ function renderEndpoints() {
 
 $("#settings-save").onclick = async () => {
   draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.max_output_tokens = +$("#set-tokens").value || 16000;
+  draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
+  draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
+  draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.expand_reasoning = $("#set-exp-think").checked;
+  draft.gallery_limit = Math.max(10, +$("#set-gal").value || 300);
   draft.active_endpoint = draft.endpoints[epIndex]?.id; delete draft._models;
   try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); $("#settings-dialog").close(); }
   catch (e) { $("#settings-status").textContent = "Save failed: " + e.message; }
@@ -367,6 +396,7 @@ $("#settings-save").onclick = async () => {
 // ------------------------------------------------------------------ boot
 (async () => {
   await loadSettings();
+  messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
   await refreshList();
   const hash = location.hash.slice(1);
   if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash);
@@ -375,9 +405,18 @@ $("#settings-save").onclick = async () => {
 
 // ------------------------------------------------------------------ library / gallery
 const GAL = { image: "Images", video: "Video", audio: "Audio", mesh: "3D Mesh", other: "Other Files" };
+function showView(v) { // "chat" | gallery kind
+  const gal = v !== "chat";
+  $("#gallery").hidden = !gal; messagesEl.hidden = gal; $("#composer-wrap").hidden = gal;
+  document.querySelectorAll("[data-gal]").forEach((b) => b.classList.toggle("active", gal && b.dataset.gal === v));
+  state.view = v;
+}
 async function openGallery(kind) {
-  $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>'; $("#gallery").hidden = false;
+  state.streamToken++; state.cid = null; setRunning(false); setTitle(GAL[kind]); history.replaceState(null, "", location.pathname);
+  showView(kind); refreshList();
+  $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>';
   const items = await api(`/gallery?kind=${kind}`);
+  if (state.view !== kind) return;
   g.innerHTML = "";
   if (!items.length) { g.innerHTML = '<p class="gal-empty">Nothing here yet.</p>'; return; }
   for (const m of items) {
@@ -387,5 +426,3 @@ async function openGallery(kind) {
   }
 }
 document.querySelectorAll("[data-gal]").forEach((b) => (b.onclick = () => openGallery(b.dataset.gal)));
-$("#gal-close").onclick = () => ($("#gallery").hidden = true);
-document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#gallery").hidden = true; });

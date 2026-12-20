@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import media, store, tools
+from . import media, store, titles, tools
 from .config import load_settings
 from .llm import LLMError, stream_completion
 
@@ -160,6 +160,12 @@ async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoin
     conv = store.get_conversation(conv_id)
     if conv and conv["title"] == "New chat":
         store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
+    if conv and conv["title"] == "New chat":
+        cfg = load_settings()
+        if cfg.get("auto_title", True):
+            asyncio.create_task(titles.auto_title(conv_id, endpoint))
+        if cfg.get("auto_suggestions", True):
+            asyncio.create_task(titles.auto_suggestions(endpoint))
     return await _begin(conv_id, endpoint, mid)
 
 

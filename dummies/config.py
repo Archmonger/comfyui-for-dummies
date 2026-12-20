@@ -17,6 +17,14 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_tool_rounds": 40,
     "max_output_tokens": 16000,
     "extra_instructions": "",
+    "auto_title": True,
+    "auto_suggestions": True,
+    "history_context": 20,
+    "suggestion_count": 3,
+    "gallery_limit": 300,
+    "send_on_enter": True,
+    "expand_tool_calls": False,
+    "expand_reasoning": False,
 }
 
 _lock = threading.Lock()

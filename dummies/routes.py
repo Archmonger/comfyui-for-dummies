@@ -6,7 +6,7 @@ from pathlib import Path
 
 from aiohttp import web
 
-from . import agent, config, llm, store, tools
+from . import agent, config, llm, store, titles, tools
 
 ROOT = Path(__file__).resolve().parent.parent
 STATIC = ROOT / "static"
@@ -94,6 +94,27 @@ def register(routes: web.RouteTableDef) -> None:
     async def patch_conv(request):
         store.rename_conversation(request.match_info["cid"], (await request.json()).get("title", ""))
         return _json({"ok": True})
+
+    @routes.post("/simple/api/conversations/{cid}/auto-rename")
+    async def auto_rename(request):
+        cid = request.match_info["cid"]
+        if not store.get_conversation(cid):
+            return _json({"error": "not found"}, 404)
+        try:
+            body = await request.json() if request.can_read_body else {}
+            title = await titles.generate_title(cid, _endpoint(body))
+        except web.HTTPException:
+            raise
+        except Exception as e:
+            return _json({"error": f"Could not generate a title: {e}"}, 502)
+        if not title:
+            return _json({"error": "This chat has no user messages yet."}, 400)
+        store.rename_conversation(cid, title)
+        return _json({"title": title})
+
+    @routes.get("/simple/api/suggestions")
+    async def suggestions(request):
+        return _json(titles.cached_suggestions())
 
     @routes.delete("/simple/api/conversations/{cid}")
     async def del_conv(request):
@@ -215,7 +236,7 @@ def register(routes: web.RouteTableDef) -> None:
         await asyncio.get_running_loop().run_in_executor(None, scan)
         found.sort(reverse=True)
         out = []
-        for mt, size, fp in found[:300]:
+        for mt, size, fp in found[:max(10, int(config.load_settings().get("gallery_limit", 300)))]:
             rel = os.path.relpath(fp, root)
             out.append({"kind": {"mesh": "file", "other": "file"}.get(kind, kind), "name": rel, "mtime": mt, "size": size,
                         "url": tools.media_url("output:" + rel.replace(os.sep, "/"))})
