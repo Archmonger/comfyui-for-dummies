@@ -76,6 +76,7 @@
           <button type="button" data-sec="auto">Automation</button>
           <button type="button" data-sec="interface">Interface</button>
           <button type="button" data-sec="library">Library</button>
+          <button type="button" data-sec="security">Security</button>
         </nav>
         <div id="set-body">
           <section data-sec="models">
@@ -103,6 +104,11 @@
             <label class="field check"><input type="checkbox" id="set-embed"> <span>Keep tool results inside their collapsed tool details<small>Images/videos from run_workflow, view_image, etc. stay in the tool region. Results the assistant presents with display_result always appear in the chat.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-exp-tools"> <span>Expand tool calls by default</span></label>
             <label class="field check"><input type="checkbox" id="set-exp-think"> <span>Expand the assistant's thinking by default</span></label>
+          </section>
+          <section data-sec="security" hidden>
+            <label class="field check"><input type="checkbox" id="set-hf-allow"> <span>Allow downloading AI models from Hugging Face<small>Lets the assistant use huggingface_download to install models on this server.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-url-allow"> <span>Allow input content downloading from a URL<small>Lets the assistant download or view images/videos from web addresses.</small></span></label>
+            <label class="field">Hugging Face token <input id="set-hf-token" type="password" autocomplete="off" placeholder="hf_… (optional, for gated/private repos)"></label>
           </section>
           <section data-sec="library" hidden>
             <label class="field">Max items shown per library page <input id="set-gal" type="number" min="5" max="500" step="5"></label>

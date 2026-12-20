@@ -60,7 +60,20 @@ def tool(name: str, description: str, props: dict[str, Any] | None = None, requi
 
 
 def specs() -> list[dict[str, Any]]:
-    return [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in REGISTRY.values()]
+    from .config import load_settings
+    s = load_settings()
+    hidden = set()
+    if not s.get("allow_hf_downloads", True):
+        hidden |= {"huggingface_download"}
+    if not s.get("allow_url_downloads", True):
+        hidden |= {"download_url"}
+    return [{"name": t.name, "description": t.description, "parameters": t.parameters}
+            for t in REGISTRY.values() if t.name not in hidden]
+
+
+def _setting(key: str, default: Any = None) -> Any:
+    from .config import load_settings
+    return load_settings().get(key, default)
 
 
 def err(msg: str) -> ToolResult:
@@ -130,6 +143,8 @@ async def _download(url: str, max_bytes: int = 200 * 1024 * 1024) -> tuple[bytes
 
 async def resolve_media_arg(ctx: ToolContext, ref: str, suffix: str = "") -> Path:
     if re.match(r"^https?://", ref):
+        if not _setting("allow_url_downloads", True):
+            raise PermissionError("Downloading content from URLs is disabled in Settings > Security.")
         data, ctype = await _download(ref)
         ext = Path(urllib.parse.urlparse(ref).path).suffix or suffix or (".jpg" if "image" in ctype else ".mp4")
         tmp = data_dir() / "tmp"
@@ -565,6 +580,8 @@ async def t_fetch_url(ctx, a):
 @tool("download_url", "Download a file from a URL into ComfyUI's input folder so workflows (LoadImage etc.) can use it. Returns the input filename.",
       {"url": {"type": "string"}, "filename": {"type": "string"}}, ["url"])
 async def t_download_url(ctx, a):
+    if not _setting("allow_url_downloads", True):
+        return err("Downloading content from URLs is disabled in Settings > Security.")
     try:
         data, ctype = await _download(a["url"])
     except Exception as e:
@@ -574,6 +591,102 @@ async def t_download_url(ctx, a):
         name += ".png" if "png" in ctype else ".jpg" if "image" in ctype else ".mp4" if "video" in ctype else ""
     att = store.add_attachment(ctx.conv_id, name, data, ctype)
     return ToolResult(f"Saved. Use input filename '{att['comfy_name'] or att['name']}' in LoadImage/LoadVideo nodes ({len(data)} bytes).")
+
+
+def _hf_headers() -> dict[str, str]:
+    tok = _setting("hf_token", "")
+    return {"User-Agent": UA, **({"Authorization": f"Bearer {tok}"} if tok else {})}
+
+
+@tool("huggingface_search",
+      "Search the Hugging Face Hub for models (or datasets/spaces). Returns repo ids, downloads, likes, tags. "
+      "Use huggingface_files to browse a repo, then huggingface_download to install a file.",
+      {"query": {"type": "string"}, "kind": {"type": "string", "enum": ["models", "datasets", "spaces"]},
+       "filter": {"type": "string", "description": "Optional tag/pipeline filter, e.g. 'text-to-image', 'gguf', 'lora'"},
+       "limit": {"type": "integer"}}, ["query"])
+async def t_hf_search(ctx, a):
+    kind = a.get("kind") or "models"
+    params = {"search": a["query"], "limit": str(min(int(a.get("limit") or 10), 30)), "sort": "downloads", "direction": "-1"}
+    if a.get("filter"):
+        params["filter"] = a["filter"]
+    try:
+        async with aiohttp.ClientSession(headers=_hf_headers(), timeout=aiohttp.ClientTimeout(total=30)) as s:
+            async with s.get(f"https://huggingface.co/api/{kind}", params=params) as r:
+                if r.status >= 400:
+                    return err(f"Hugging Face HTTP {r.status}")
+                data = await r.json()
+    except Exception as e:
+        return err(f"Hugging Face search failed: {e}")
+    if not data:
+        return ToolResult("No results.")
+    lines = [f"{d.get('id')} | downloads {d.get('downloads', 0)} | likes {d.get('likes', 0)} | "
+             f"{d.get('pipeline_tag') or ''} | {', '.join((d.get('tags') or [])[:6])}" for d in data]
+    return ToolResult("\n".join(lines))
+
+
+@tool("huggingface_files", "List the files in a Hugging Face repo (with sizes) so you can pick one to download.",
+      {"repo_id": {"type": "string"}, "revision": {"type": "string"}, "kind": {"type": "string", "enum": ["models", "datasets", "spaces"]}},
+      ["repo_id"])
+async def t_hf_files(ctx, a):
+    kind = a.get("kind") or "models"
+    rev = a.get("revision") or "main"
+    try:
+        async with aiohttp.ClientSession(headers=_hf_headers(), timeout=aiohttp.ClientTimeout(total=30)) as s:
+            async with s.get(f"https://huggingface.co/api/{kind}/{a['repo_id']}/tree/{rev}", params={"recursive": "true"}) as r:
+                if r.status >= 400:
+                    return err(f"Hugging Face HTTP {r.status} (private/gated repos need a token in Settings > Security)")
+                data = await r.json()
+    except Exception as e:
+        return err(f"Failed: {e}")
+    files = [d for d in data if d.get("type") == "file"]
+    return ToolResult("\n".join(f"{d['path']} ({d.get('size', 0) / 1e6:.1f} MB)" for d in files[:300]) or "No files.")
+
+
+@tool("huggingface_download",
+      "Download a file from a Hugging Face repo into a ComfyUI models subfolder (e.g. checkpoints, loras, vae, diffusion_models, text_encoders). "
+      "Runs in the background of this call and may take minutes for large files. Returns the saved model name to use in loader nodes.",
+      {"repo_id": {"type": "string"}, "filename": {"type": "string", "description": "Path of the file inside the repo"},
+       "folder": {"type": "string", "description": "ComfyUI models subfolder, e.g. loras"},
+       "revision": {"type": "string"}, "save_as": {"type": "string"}}, ["repo_id", "filename", "folder"])
+async def t_hf_download(ctx, a):
+    if not _setting("allow_hf_downloads", True):
+        return err("Downloading AI models from Hugging Face is disabled in Settings > Security.")
+    folder = a["folder"].strip().strip("/")
+    if not re.fullmatch(r"[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*", folder):
+        return err("Invalid folder name.")
+    root = (ops.comfy_dirs()["root"] / "models").resolve()
+    dest_dir = (root / folder).resolve()
+    if root not in dest_dir.parents:
+        return err("Invalid folder.")
+    name = Path(a.get("save_as") or a["filename"]).name
+    dest = dest_dir / name
+    if dest.exists():
+        return ToolResult(f"Already installed: {folder}/{name}")
+    rev = a.get("revision") or "main"
+    url = f"https://huggingface.co/{a['repo_id']}/resolve/{rev}/{urllib.parse.quote(a['filename'])}"
+    dest_dir.mkdir(parents=True, exist_ok=True)
+    tmp = dest.with_suffix(dest.suffix + ".part")
+    try:
+        async with aiohttp.ClientSession(headers=_hf_headers(), timeout=aiohttp.ClientTimeout(total=None, sock_read=120)) as s:
+            async with s.get(url, allow_redirects=True) as r:
+                if r.status in (401, 403):
+                    return err(f"HTTP {r.status}: gated/private repo. Add a Hugging Face token (and accept the model license) in Settings > Security.")
+                if r.status >= 400:
+                    return err(f"HTTP {r.status} for {url}")
+                total = int(r.headers.get("Content-Length") or 0)
+                done = last = 0
+                with open(tmp, "wb") as f:
+                    async for chunk in r.content.iter_chunked(1 << 20):
+                        f.write(chunk)
+                        done += len(chunk)
+                        if total and done - last > total // 20:
+                            last = done
+                            await ctx.progress({"stage": "running", "title": f"downloading {name}", "value": done // (1 << 20), "max": max(total // (1 << 20), 1)})
+        tmp.replace(dest)
+    except Exception as e:
+        tmp.unlink(missing_ok=True)
+        return err(f"Download failed: {e}")
+    return ToolResult(f"Saved {folder}/{name} ({dest.stat().st_size / 1e6:.1f} MB). Use '{name}' in the matching loader node (refresh node definitions if it is not listed).")
 
 
 @tool("web_search", "Search the web with DuckDuckGo. Returns titles, URLs and snippets; follow up with fetch_url.",

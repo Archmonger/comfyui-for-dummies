@@ -18,6 +18,9 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "compact_threshold": 80,
     "compact_keep": 15,
     "embed_in_tools": True,
+    "allow_hf_downloads": True,
+    "allow_url_downloads": True,
+    "hf_token": "",
     "extra_instructions": "",
     "auto_title": True,
     "auto_suggestions": True,
@@ -105,6 +108,8 @@ def save_settings(new: dict[str, Any]) -> dict[str, Any]:
             e["api_key"] = old_keys.get(e["id"], "")
         endpoints.append(e)
     out = {**old, **{k: v for k, v in new.items() if k in DEFAULT_SETTINGS}}
+    if out.get("hf_token") == SECRET_MASK:
+        out["hf_token"] = old.get("hf_token", "")
     out["endpoints"] = endpoints
     ids = {e["id"] for e in endpoints}
     if out.get("active_endpoint") not in ids:
@@ -127,6 +132,8 @@ def public_settings(s: dict[str, Any] | None = None) -> dict[str, Any]:
     for e in out["endpoints"]:
         if e["api_key"]:
             e["api_key"] = SECRET_MASK
+    if out.get("hf_token"):
+        out["hf_token"] = SECRET_MASK
     return out
 
 
