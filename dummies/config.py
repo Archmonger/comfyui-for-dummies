@@ -1,0 +1,116 @@
+"""Settings and paths for ComfyUI For Dummies."""
+from __future__ import annotations
+
+import json
+import os
+import threading
+import uuid
+from pathlib import Path
+from typing import Any
+
+API_FORMATS = ("openai_chat", "openai_responses", "anthropic")
+SECRET_MASK = "********"
+
+DEFAULT_SETTINGS: dict[str, Any] = {
+    "endpoints": [],
+    "active_endpoint": None,
+    "max_tool_rounds": 40,
+    "max_output_tokens": 16000,
+    "extra_instructions": "",
+}
+
+_lock = threading.Lock()
+
+
+def data_dir() -> Path:
+    """Where conversations, attachments and settings live (under ComfyUI's user dir)."""
+    override = os.environ.get("COMFYUI_DUMMIES_DATA")
+    if override:
+        base = Path(override)
+    else:
+        import folder_paths  # type: ignore
+
+        base = Path(folder_paths.get_user_directory()) / "for-dummies"
+    base.mkdir(parents=True, exist_ok=True)
+    return base
+
+
+def settings_path() -> Path:
+    return data_dir() / "settings.json"
+
+
+def load_settings() -> dict[str, Any]:
+    with _lock:
+        p = settings_path()
+        data: dict[str, Any] = {}
+        if p.exists():
+            try:
+                data = json.loads(p.read_text("utf-8"))
+            except Exception:
+                data = {}
+    merged = {**DEFAULT_SETTINGS, **data}
+    merged["endpoints"] = [normalize_endpoint(e) for e in merged.get("endpoints", [])]
+    return merged
+
+
+def normalize_endpoint(e: dict[str, Any]) -> dict[str, Any]:
+    fmt = e.get("api_format", "openai_chat")
+    if fmt not in API_FORMATS:
+        fmt = "openai_chat"
+    return {
+        "id": e.get("id") or uuid.uuid4().hex[:10],
+        "name": e.get("name") or "Endpoint",
+        "api_format": fmt,
+        "base_url": (e.get("base_url") or "").strip().rstrip("/"),
+        "api_key": e.get("api_key") or "",
+        "model": e.get("model") or "",
+        "reasoning_effort": e.get("reasoning_effort") or "",
+        "supports_images": bool(e.get("supports_images", True)),
+        "supports_video": bool(e.get("supports_video", False)),
+        "extra_headers": e.get("extra_headers") or {},
+    }
+
+
+def save_settings(new: dict[str, Any]) -> dict[str, Any]:
+    """Merge client-supplied settings; masked API keys keep their stored value."""
+    old = load_settings()
+    old_keys = {e["id"]: e["api_key"] for e in old["endpoints"]}
+    endpoints = []
+    for raw in new.get("endpoints", []):
+        e = normalize_endpoint(raw)
+        if e["api_key"] == SECRET_MASK:
+            e["api_key"] = old_keys.get(e["id"], "")
+        endpoints.append(e)
+    out = {**old, **{k: v for k, v in new.items() if k in DEFAULT_SETTINGS}}
+    out["endpoints"] = endpoints
+    ids = {e["id"] for e in endpoints}
+    if out.get("active_endpoint") not in ids:
+        out["active_endpoint"] = endpoints[0]["id"] if endpoints else None
+    with _lock:
+        p = settings_path()
+        tmp = p.with_suffix(".tmp")
+        tmp.write_text(json.dumps(out, indent=2), "utf-8")
+        try:
+            os.chmod(tmp, 0o600)
+        except OSError:
+            pass
+        tmp.replace(p)
+    return out
+
+
+def public_settings(s: dict[str, Any] | None = None) -> dict[str, Any]:
+    s = s or load_settings()
+    out = json.loads(json.dumps(s))
+    for e in out["endpoints"]:
+        if e["api_key"]:
+            e["api_key"] = SECRET_MASK
+    return out
+
+
+def get_endpoint(endpoint_id: str | None = None) -> dict[str, Any] | None:
+    s = load_settings()
+    eid = endpoint_id or s.get("active_endpoint")
+    for e in s["endpoints"]:
+        if e["id"] == eid:
+            return e
+    return s["endpoints"][0] if s["endpoints"] else None

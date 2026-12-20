@@ -1,0 +1,76 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8">
+  <meta name="viewport" content="width=device-width, initial-scale=1">
+  <title>ComfyUI For Dummies</title>
+  <link rel="stylesheet" href="/dummies/static/style.css">
+</head>
+<body>
+  <div id="app">
+    <aside id="sidebar">
+      <div class="side-top">
+        <button id="new-chat" class="btn-new">＋ New chat</button>
+      </div>
+      <nav id="conv-list" aria-label="Conversations"></nav>
+      <div class="side-bottom">
+        <a class="side-link" href="/?legacy=1" id="open-editor">🧩 Open ComfyUI editor</a>
+        <button class="side-link" id="open-settings">⚙️ Settings</button>
+      </div>
+    </aside>
+    <main id="main">
+      <header id="topbar">
+        <button id="toggle-sidebar" class="icon-btn" title="Toggle sidebar">☰</button>
+        <div id="title">ComfyUI For Dummies</div>
+        <select id="endpoint-select" title="Model"></select>
+      </header>
+      <section id="messages" aria-live="polite">
+        <div id="empty">
+          <h1>What would you like to create?</h1>
+          <p>Describe it in plain words. I'll pick the workflow, settings and models, run it on your ComfyUI, and show you the result.</p>
+          <div class="suggestions">
+            <button data-s="Make a cinematic photo of a lighthouse on a stormy coast at sunset">🖼️ A cinematic lighthouse photo</button>
+            <button data-s="Make a 5 second video of a paper boat sailing down a rainy street">🎬 A short video clip</button>
+            <button data-s="What image and video models do I have installed, and what are they good at?">📦 What can my setup do?</button>
+          </div>
+        </div>
+      </section>
+      <footer id="composer-wrap">
+        <div id="attach-preview"></div>
+        <div id="composer">
+          <button id="attach-btn" class="icon-btn" title="Attach images, videos or files">📎</button>
+          <input type="file" id="file-input" multiple hidden>
+          <textarea id="input" rows="1" placeholder="Message ComfyUI For Dummies…" autofocus></textarea>
+          <button id="send-btn" class="send" title="Send">➤</button>
+        </div>
+        <div class="hint">Enter to send · Shift+Enter for a new line · drop or paste images to attach</div>
+      </footer>
+    </main>
+  </div>
+
+  <dialog id="settings-dialog">
+    <form method="dialog" id="settings-form">
+      <h2>Settings</h2>
+      <div class="ep-wrap">
+        <div id="ep-tabs"></div>
+        <div id="ep-editor"></div>
+      </div>
+      <label class="field">Standing instructions (added to every chat)
+        <textarea id="set-extra" rows="3" placeholder="e.g. I prefer photorealistic styles. Keep videos under 5 seconds."></textarea>
+      </label>
+      <div class="row">
+        <label class="field">Max tool rounds per message <input id="set-rounds" type="number" min="1" max="200"></label>
+        <label class="field">Max output tokens <input id="set-tokens" type="number" min="512" step="512"></label>
+      </div>
+      <div class="dialog-actions">
+        <span id="settings-status"></span>
+        <button type="button" id="settings-cancel" class="btn-secondary">Cancel</button>
+        <button type="button" id="settings-save" class="btn-primary">Save</button>
+      </div>
+    </form>
+  </dialog>
+
+  <div id="lightbox" hidden></div>
+  <script type="module" src="/dummies/static/app.js"></script>
+</body>
+</html>

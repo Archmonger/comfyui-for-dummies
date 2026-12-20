@@ -1,0 +1,572 @@
+"""Tools the LLM can call. Each handler returns a ToolResult."""
+from __future__ import annotations
+
+import asyncio
+import json
+import re
+import tempfile
+import time
+import urllib.parse
+import uuid
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any, Awaitable, Callable
+
+import aiohttp
+
+from . import comfy_ops as ops
+from . import media, store
+from .config import data_dir
+
+UA = "Mozilla/5.0 (X11; Linux x86_64) ComfyUI-For-Dummies/0.1"
+MAX_TEXT = 12000
+
+
+@dataclass
+class ToolResult:
+    text: str
+    is_error: bool = False
+    attach: list[dict[str, Any]] = field(default_factory=list)   # media the LLM should see
+    display: list[dict[str, Any]] = field(default_factory=list)  # media shown to the user only
+
+
+@dataclass
+class ToolContext:
+    conv_id: str
+    endpoint: dict[str, Any]
+    progress: Callable[[dict[str, Any]], Awaitable[None]]
+
+
+@dataclass
+class Tool:
+    name: str
+    description: str
+    parameters: dict[str, Any]
+    handler: Callable[[ToolContext, dict[str, Any]], Awaitable[ToolResult]]
+
+
+REGISTRY: dict[str, Tool] = {}
+
+
+def tool(name: str, description: str, props: dict[str, Any] | None = None, required: list[str] | None = None):
+    def deco(fn):
+        REGISTRY[name] = Tool(
+            name, description,
+            {"type": "object", "properties": props or {}, "required": required or []}, fn,
+        )
+        return fn
+    return deco
+
+
+def specs() -> list[dict[str, Any]]:
+    return [{"name": t.name, "description": t.description, "parameters": t.parameters} for t in REGISTRY.values()]
+
+
+def err(msg: str) -> ToolResult:
+    return ToolResult(msg, is_error=True)
+
+
+def clip(s: str, n: int = MAX_TEXT) -> str:
+    return s if len(s) <= n else s[:n] + f"\n… [truncated {len(s) - n} chars]"
+
+
+# ---------------------------------------------------------------- path / ref helpers
+def media_url(ref: str) -> str:
+    return "/dummies/api/media?ref=" + urllib.parse.quote(ref, safe="")
+
+
+def output_ref(f: dict[str, Any]) -> str:
+    sub = f.get("subfolder") or ""
+    return f"{f.get('type', 'output')}:{sub + '/' if sub else ''}{f['filename']}"
+
+
+def allowed_roots() -> list[Path]:
+    d = ops.comfy_dirs()
+    return [data_dir().resolve(), d["input"].resolve(), d["output"].resolve(), d["temp"].resolve()]
+
+
+def resolve_ref(ref: str, conv_id: str | None = None) -> Path | None:
+    """Map an attachment id/name, 'output:sub/file', or a plain path to a real file."""
+    ref = ref.strip()
+    if ref.startswith("att:"):
+        a = store.get_attachment(ref[4:])
+        return Path(a["path"]) if a else None
+    m = re.match(r"^(output|input|temp):(.*)$", ref)
+    d = ops.comfy_dirs()
+    if m:
+        p = (d[m.group(1)] / m.group(2)).resolve()
+        return p if p.exists() and (d[m.group(1)].resolve() in p.parents) else None
+    a = store.find_attachment_by_name(ref, conv_id) or store.find_attachment_by_name(ref)
+    if a:
+        return Path(a["path"])
+    p = Path(ref).expanduser()
+    if p.is_absolute() and p.exists():
+        return p
+    for base in (d["output"], d["input"], d["temp"], d["root"]):
+        c = base / ref
+        if c.exists():
+            return c
+    return None
+
+
+def is_servable(p: Path) -> bool:
+    rp = p.resolve()
+    return any(r == rp or r in rp.parents for r in allowed_roots())
+
+
+async def _download(url: str, max_bytes: int = 200 * 1024 * 1024) -> tuple[bytes, str]:
+    async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=300)) as s:
+        async with s.get(url, allow_redirects=True) as r:
+            if r.status >= 400:
+                raise RuntimeError(f"HTTP {r.status} fetching {url}")
+            buf = bytearray()
+            async for chunk in r.content.iter_chunked(1 << 16):
+                buf.extend(chunk)
+                if len(buf) > max_bytes:
+                    raise RuntimeError("download exceeds size limit")
+            return bytes(buf), r.headers.get("Content-Type", "")
+
+
+async def resolve_media_arg(ctx: ToolContext, ref: str, suffix: str = "") -> Path:
+    if re.match(r"^https?://", ref):
+        data, ctype = await _download(ref)
+        ext = Path(urllib.parse.urlparse(ref).path).suffix or suffix or (".jpg" if "image" in ctype else ".mp4")
+        tmp = data_dir() / "tmp"
+        tmp.mkdir(exist_ok=True)
+        p = tmp / f"{uuid.uuid4().hex[:10]}{ext}"
+        p.write_bytes(data)
+        return p
+    p = resolve_ref(ref, ctx.conv_id)
+    if not p or not p.exists():
+        raise FileNotFoundError(f"Could not find '{ref}'. Use a ref like 'output:sub/file.png', an attachment name, or a path.")
+    return p
+
+
+def html_to_text(html: str) -> str:
+    try:
+        from bs4 import BeautifulSoup  # type: ignore
+
+        soup = BeautifulSoup(html, "html.parser")
+        for t in soup(["script", "style", "noscript", "svg", "nav", "footer", "header", "form"]):
+            t.decompose()
+        title = soup.title.get_text(strip=True) if soup.title else ""
+        text = soup.get_text("\n", strip=True)
+        return (f"# {title}\n\n" if title else "") + text
+    except Exception:
+        t = re.sub(r"(?is)<(script|style|noscript)[^>]*>.*?</\1>", " ", html)
+        t = re.sub(r"(?s)<[^>]+>", " ", t)
+        return re.sub(r"[ \t]+\n|\n{3,}|[ \t]{2,}", "\n", t)
+
+
+# ================================================================ workflows
+@tool("list_workflows",
+      "List workflows the user can run: ones created by this assistant and ones saved in the ComfyUI editor.",
+      {"search": {"type": "string", "description": "Optional text to filter names."}})
+async def t_list_workflows(ctx, a):
+    q = (a.get("search") or "").lower()
+    items = [w for w in ops.list_workflow_files() if q in w["name"].lower()]
+    if not items:
+        return ToolResult("No saved workflows" + (f" matching '{q}'." if q else ". Create one with save_workflow, or search_templates for a starting point."))
+    lines = [f"- {w['name']}  ({w['source']})" for w in items[:200]]
+    return ToolResult("\n".join(lines))
+
+
+@tool("read_workflow",
+      "Read a workflow (by name from list_workflows, or 'template:<name>' from search_templates) and return its nodes "
+      "and parameters so you can decide what to change. format=json returns the raw API graph for editing.",
+      {"name": {"type": "string"}, "format": {"type": "string", "enum": ["summary", "json"]}}, ["name"])
+async def t_read_workflow(ctx, a):
+    try:
+        graph, name = await ops.load_workflow(a["name"])
+    except Exception as e:
+        return err(str(e))
+    info = await ops.object_info()
+    if a.get("format") == "json":
+        return ToolResult(clip(json.dumps(graph, ensure_ascii=False), 40000))
+    return ToolResult(f"Workflow '{name}' ({len(graph)} nodes). Format: [node_id] ClassType, inputs; 'x <- [n].s' = linked to output slot s of node n.\n\n"
+                      + clip(ops.describe_graph(graph, info), 30000))
+
+
+@tool("save_workflow",
+      "Create or replace a workflow. `graph` is ComfyUI API format: {\"<node_id>\": {\"class_type\": str, \"inputs\": {name: value | [\"<src_node_id>\", output_slot]}}}. "
+      "It is validated against the installed nodes/models; fix any reported problems. It also becomes openable in the ComfyUI editor.",
+      {"name": {"type": "string", "description": "Short descriptive name, e.g. 'qwen-image-text-to-image'."},
+       "graph": {"type": "object"}, "description": {"type": "string"}}, ["name", "graph"])
+async def t_save_workflow(ctx, a):
+    graph = a["graph"]
+    if isinstance(graph, str):
+        try:
+            graph = json.loads(graph)
+        except Exception:
+            return err("graph must be a JSON object.")
+    try:
+        name, problems = await ops.save_workflow(a["name"], graph, a.get("description", ""))
+    except Exception as e:
+        return err(str(e))
+    msg = f"Saved workflow '{name}' ({len(graph)} nodes)."
+    if problems:
+        msg += "\nValidation problems to fix before running:\n- " + "\n- ".join(problems[:40])
+    else:
+        msg += " Validation passed."
+    return ToolResult(msg, is_error=False)
+
+
+@tool("edit_workflow",
+      "Apply small edits to a saved workflow. operations is a list of objects: "
+      "{op:'set_input', node, input, value} | {op:'add_node', node (new id), class_type, inputs} | "
+      "{op:'remove_node', node} | {op:'connect', node, input, from_node, from_slot}.",
+      {"name": {"type": "string"},
+       "operations": {"type": "array", "items": {"type": "object"}}}, ["name", "operations"])
+async def t_edit_workflow(ctx, a):
+    try:
+        graph, name = await ops.load_workflow(a["name"])
+    except Exception as e:
+        return err(str(e))
+    log = []
+    for op in a["operations"]:
+        k = op.get("op")
+        n = str(op.get("node", ""))
+        if k == "set_input":
+            if n not in graph:
+                return err(f"No node {n}.")
+            graph[n].setdefault("inputs", {})[op["input"]] = op["value"]
+            log.append(f"set {n}.{op['input']}")
+        elif k == "add_node":
+            if n in graph:
+                return err(f"Node id {n} already exists.")
+            graph[n] = {"class_type": op["class_type"], "inputs": op.get("inputs") or {}}
+            log.append(f"added {n} ({op['class_type']})")
+        elif k == "remove_node":
+            graph.pop(n, None)
+            for node in graph.values():
+                for key, v in list(node.get("inputs", {}).items()):
+                    if ops._is_link(v) and str(v[0]) == n:
+                        del node["inputs"][key]
+            log.append(f"removed {n}")
+        elif k == "connect":
+            if n not in graph:
+                return err(f"No node {n}.")
+            graph[n].setdefault("inputs", {})[op["input"]] = [str(op["from_node"]), int(op.get("from_slot", 0))]
+            log.append(f"connected {op['from_node']}.{op.get('from_slot', 0)} -> {n}.{op['input']}")
+        else:
+            return err(f"Unknown op '{k}'.")
+    # Editing a template/editor workflow forks it into our own store.
+    save_as = a["name"] if not a["name"].startswith("template:") else a["name"].split(":", 1)[1]
+    name, problems = await ops.save_workflow(save_as, graph)
+    msg = f"Applied: {'; '.join(log)}. Saved as '{name}'."
+    if problems:
+        msg += "\nValidation problems:\n- " + "\n- ".join(problems[:40])
+    return ToolResult(msg)
+
+
+@tool("run_workflow",
+      "Run a workflow on this ComfyUI server and wait for the result. YOU choose all parameters. Pass `inputs` as "
+      "{\"<node_id>.<input_name>\": value} overrides (e.g. {\"6.text\": \"a red fox\", \"3.seed\": -1}; seed -1 = random). "
+      "Use read_workflow first to see node ids. Returns output file refs you can pass to view_image / view_video. "
+      "Videos can take many minutes; the user sees progress.",
+      {"workflow": {"type": "string", "description": "Saved workflow name or template:<name>."},
+       "inputs": {"type": "object"},
+       "graph": {"type": "object", "description": "Optional inline API graph instead of a saved workflow."},
+       "timeout_s": {"type": "number"}})
+async def t_run_workflow(ctx, a):
+    try:
+        if a.get("graph"):
+            graph = a["graph"]
+            wf_name = "inline"
+        elif a.get("workflow"):
+            graph, wf_name = await ops.load_workflow(a["workflow"])
+        else:
+            return err("Provide `workflow` or `graph`.")
+        import copy
+
+        graph = copy.deepcopy(graph)
+        notes = ops.apply_inputs(graph, a.get("inputs") or {})
+        info = await ops.object_info()
+        problems = await ops.validate_fresh(graph)
+        if problems:
+            return err("Workflow has problems; not run:\n- " + "\n- ".join(problems[:40]))
+        ui = None
+        try:
+            ui = ops.api_to_ui(graph, info)
+        except Exception:
+            pass
+        await ctx.progress({"stage": "queued", "workflow": wf_name})
+        res = await ops.run_graph(graph, on_progress=lambda p: ctx.progress({**p, "workflow": wf_name}),
+                                  timeout=float(a.get("timeout_s") or 3600), ui_workflow=ui)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(str(e))
+    lines = [f"Workflow '{wf_name}' finished in {res['seconds']}s."] + [f"Applied: {n}" for n in notes]
+    display = []
+    for f in res["outputs"]:
+        if f["kind"] == "text":
+            lines.append(f"- text output (node {f['node']}): {clip(f['text'], 2000)}")
+            continue
+        ref = output_ref(f)
+        lines.append(f"- {f['kind']}: {ref}  (from node {f['node']} {f.get('node_type') or ''})")
+        display.append({"kind": f["kind"], "url": media_url(ref), "name": f["filename"], "ref": ref})
+    if not res["outputs"]:
+        lines.append("No output files were produced (does the workflow have a Save/Preview node?).")
+    lines.append("Use view_image / view_video on these refs to check the result.")
+    return ToolResult("\n".join(lines), display=display)
+
+
+# ================================================================ nodes / models / templates / hub
+def _score(text: str, tokens: list[str]) -> int:
+    t = text.lower()
+    return sum(3 if tok in t.split() else 1 for tok in tokens if tok in t)
+
+
+@tool("search_nodes", "Search installed ComfyUI node types by name, category or description.",
+      {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"])
+async def t_search_nodes(ctx, a):
+    info = await ops.object_info()
+    toks = a["query"].lower().split()
+    scored = []
+    for k, v in info.items():
+        s = _score(f"{k} {v.get('display_name', '')} {v.get('category', '')} {v.get('description', '')}", toks)
+        if s:
+            scored.append((s, k, v))
+    scored.sort(key=lambda x: -x[0])
+    lines = [f"{k}  [{v.get('category')}]  {clip(v.get('description') or v.get('display_name') or '', 110)}"
+             for _, k, v in scored[: int(a.get("limit") or 25)]]
+    return ToolResult("\n".join(lines) or "No matching nodes.")
+
+
+@tool("get_node_info", "Exact inputs (with types, defaults, ranges, valid options) and outputs of a node type.",
+      {"class_type": {"type": "string"}}, ["class_type"])
+async def t_get_node_info(ctx, a):
+    info = await ops.object_info()
+    n = info.get(a["class_type"])
+    if not n:
+        return err(f"Unknown node '{a['class_type']}'. Try search_nodes.")
+    lines = [f"{a['class_type']} — {n.get('display_name')} [{n.get('category')}]", n.get("description") or ""]
+    for name, typ, opts, req in ops.input_specs(info, a["class_type"]):
+        if isinstance(typ, list):
+            d = f"one of {typ[:30]}{'…' if len(typ) > 30 else ''}"
+        elif typ == "COMBO" and opts.get("options"):
+            d = f"one of {opts['options'][:30]}"
+        else:
+            d = typ
+        extra = {k: v for k, v in opts.items() if k in ("default", "min", "max", "step", "multiline")}
+        lines.append(f"  {'*' if req else ' '} {name}: {d} {extra if extra else ''}".rstrip())
+    outs = n.get("output", [])
+    names = n.get("output_name", outs)
+    lines.append("  outputs: " + ", ".join(f"[{i}] {names[i]}:{o if isinstance(o, str) else 'COMBO'}" for i, o in enumerate(outs)))
+    lines.append("  (* = required; inputs of type like MODEL/LATENT/IMAGE must be linked as [\"node_id\", slot])")
+    return ToolResult(clip("\n".join(lines), 9000))
+
+
+@tool("list_models",
+      "List model files installed on the server. Without `folder`, lists model folder types (checkpoints, loras, vae, diffusion_models, text_encoders...). "
+      "With `folder`, lists files in it. Use this to choose valid model names for loader nodes.",
+      {"folder": {"type": "string"}, "search": {"type": "string"}})
+async def t_list_models(ctx, a):
+    try:
+        if not a.get("folder"):
+            return ToolResult(", ".join(await ops.get_json("/models")))
+        files = await ops.get_json(f"/models/{urllib.parse.quote(a['folder'])}")
+    except Exception as e:
+        return err(f"Could not list models: {e}")
+    q = (a.get("search") or "").lower()
+    files = [f for f in files if q in f.lower()]
+    return ToolResult("\n".join(files[:300]) or "No models found.")
+
+
+@tool("search_templates",
+      "Search ComfyUI's built-in example workflow templates (text-to-image, image edit, video, audio...). Load one with read_workflow name='template:<name>'.",
+      {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"])
+async def t_search_templates(ctx, a):
+    toks = a["query"].lower().split()
+    idx = ops.template_index()
+    if not idx:
+        return err("Built-in templates are not installed on this server.")
+    scored = []
+    for t in idx:
+        s = _score(f"{t['name']} {t['title']} {t['description']} {' '.join(t['tags'])} {' '.join(t['models'])}", toks)
+        if s:
+            scored.append((s, t))
+    scored.sort(key=lambda x: -x[0])
+    lines = [f"template:{t['name']} — {t['title']} [{t['mediaType']}] {clip(t['description'], 140)}"
+             for _, t in scored[: int(a.get("limit") or 12)]]
+    return ToolResult("\n".join(lines) or "No templates matched.")
+
+
+_hub_cache: dict[str, Any] = {"t": 0, "urls": []}
+
+
+async def _hub_urls() -> list[str]:
+    if time.time() - _hub_cache["t"] < 86400 and _hub_cache["urls"]:
+        return _hub_cache["urls"]
+    async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=60)) as s:
+        async with s.get("https://comfy.org/sitemap-hub.xml") as r:
+            xml = await r.text()
+    urls = [u for u in re.findall(r"<loc>([^<]+)</loc>", xml) if "/hub/workflows/" in u and not re.search(r"/(ar|es|fr|ja|ko|zh|ru|pt|de|tr|it)/", u)]
+    _hub_cache.update(t=time.time(), urls=urls)
+    return urls
+
+
+@tool("search_comfy_hub",
+      "Search the public ComfyUI Hub (comfy.org/hub/workflows) for community workflows. Returns page URLs; open one with fetch_url to read its description/requirements, "
+      "or look for a downloadable workflow JSON link on the page.",
+      {"query": {"type": "string"}, "limit": {"type": "integer"}}, ["query"])
+async def t_search_hub(ctx, a):
+    try:
+        urls = await _hub_urls()
+    except Exception as e:
+        return err(f"Hub unavailable: {e}")
+    toks = [t for t in re.split(r"\W+", a["query"].lower()) if t]
+    scored = []
+    for u in urls:
+        slug = u.rstrip("/").rsplit("/", 1)[-1]
+        slug = re.sub(r"-[0-9a-f]{12}$", "", slug)
+        words = slug.split("-")
+        s = sum(2 if tok in words else 1 for tok in toks if tok in slug)
+        if s and all(any(tok in w for w in words) for tok in toks[:2]):
+            scored.append((s, u, slug.replace("-", " ")))
+    scored.sort(key=lambda x: -x[0])
+    lines = [f"{title}\n  {u}" for _, u, title in scored[: int(a.get("limit") or 10)]]
+    return ToolResult("\n".join(lines) or "No hub workflows matched; try different keywords or search_templates.")
+
+
+# ================================================================ files & media
+@tool("list_files", "List files in a directory (relative to the ComfyUI folder, or absolute). Also accepts 'input', 'output'.",
+      {"path": {"type": "string"}}, ["path"])
+async def t_list_files(ctx, a):
+    d = ops.comfy_dirs()
+    p = d.get(a["path"]) or Path(a["path"]).expanduser()
+    if not p.is_absolute():
+        p = d["root"] / p
+    if not p.is_dir():
+        return err(f"Not a directory: {p}")
+    entries = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
+    lines = [f"{'[dir] ' if e.is_dir() else ''}{e.name}" + ("" if e.is_dir() else f"  ({e.stat().st_size} bytes)") for e in entries[:300]]
+    return ToolResult(f"{p}\n" + "\n".join(lines))
+
+
+@tool("read_file", "Read a text file (attachment name, 'output:<path>', or a path). Use offset/limit (characters) to page.",
+      {"path": {"type": "string"}, "offset": {"type": "integer"}, "limit": {"type": "integer"}}, ["path"])
+async def t_read_file(ctx, a):
+    try:
+        p = await resolve_media_arg(ctx, a["path"])
+    except Exception as e:
+        return err(str(e))
+    data = p.read_bytes()
+    if b"\x00" in data[:4096]:
+        return err(f"{p.name} looks binary ({len(data)} bytes). Use view_image/view_video for media.")
+    text = data.decode("utf-8", "replace")
+    off, lim = int(a.get("offset") or 0), int(a.get("limit") or MAX_TEXT)
+    chunk = text[off: off + lim]
+    tail = f"\n… [{len(text) - off - lim} more chars; call again with offset={off + lim}]" if off + lim < len(text) else ""
+    return ToolResult(chunk + tail)
+
+
+@tool("view_image", "Look at an image: an attachment name, a workflow output ref like 'output:file.png', a path, or an http(s) URL.",
+      {"path": {"type": "string"}}, ["path"])
+async def t_view_image(ctx, a):
+    try:
+        p = await resolve_media_arg(ctx, a["path"], ".jpg")
+        media.image_to_b64(p)  # validate decodable
+    except Exception as e:
+        return err(f"Could not open image: {e}")
+    return ToolResult(f"Image {p.name} attached below.", attach=[{"kind": "image", "path": str(p)}])
+
+
+@tool("view_video",
+      "Watch a video (attachment, workflow output ref, path or URL). Sends the whole video natively when the model supports it, otherwise evenly spaced frames "
+      "(or exact timestamps via `at`). Also returns duration/resolution/fps metadata. Audio is not transcribed.",
+      {"path": {"type": "string"}, "mode": {"type": "string", "enum": ["auto", "frames", "native"]},
+       "max_frames": {"type": "integer"}, "at": {"type": "array", "items": {"type": "number"}}}, ["path"])
+async def t_view_video(ctx, a):
+    try:
+        p = await resolve_media_arg(ctx, a["path"], ".mp4")
+        meta = await media.probe(p)
+    except Exception as e:
+        return err(f"Could not open video: {e}")
+    mode = a.get("mode") or "auto"
+    native_ok = ctx.endpoint.get("supports_video") and ctx.endpoint["api_format"] != "anthropic"
+    if mode == "native" and not native_ok:
+        mode = "frames"
+    if mode == "auto":
+        mode = "native" if native_ok and not a.get("at") else "frames"
+    head = f"Video {p.name}: {json.dumps(meta)}"
+    if mode == "native":
+        return ToolResult(head + "\nWhole video attached natively below.", attach=[{"kind": "video", "path": str(p)}])
+    try:
+        frames = await media.sample_frames(p, max_frames=int(a.get("max_frames") or 8), at=a.get("at"))
+    except Exception as e:
+        return err(f"Could not extract frames: {e}")
+    fdir = data_dir() / "frames"
+    fdir.mkdir(exist_ok=True)
+    attach, labels = [], []
+    import base64
+
+    for mime, b64, t in frames:
+        fp = fdir / f"{uuid.uuid4().hex[:10]}.jpg"
+        fp.write_bytes(base64.b64decode(b64))
+        attach.append({"kind": "image", "path": str(fp), "label": f"t={t:.1f}s"})
+        labels.append(f"{t:.1f}s")
+    return ToolResult(f"{head}\n{len(frames)} frames attached below at: {', '.join(labels)}.", attach=attach)
+
+
+# ================================================================ web
+@tool("fetch_url", "Fetch a web page or text resource and return readable text. Use offset to page through long pages.",
+      {"url": {"type": "string"}, "offset": {"type": "integer"}, "max_chars": {"type": "integer"}}, ["url"])
+async def t_fetch_url(ctx, a):
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=60)) as s:
+            async with s.get(a["url"], allow_redirects=True) as r:
+                ctype = r.headers.get("Content-Type", "")
+                if r.status >= 400:
+                    return err(f"HTTP {r.status}")
+                if any(x in ctype for x in ("image/", "video/", "audio/", "octet-stream", "zip")):
+                    return ToolResult(f"Binary content ({ctype}). Use view_image/view_video with this URL, or download_url to save it.")
+                raw = await r.content.read(6_000_000)
+                text = raw.decode(r.get_encoding() or "utf-8", "replace")
+    except Exception as e:
+        return err(f"Fetch failed: {e}")
+    if "html" in ctype:
+        text = html_to_text(text)
+    off, lim = int(a.get("offset") or 0), int(a.get("max_chars") or MAX_TEXT)
+    out = text[off: off + lim]
+    if off + lim < len(text):
+        out += f"\n… [{len(text) - off - lim} more chars; call again with offset={off + lim}]"
+    return ToolResult(out)
+
+
+@tool("download_url", "Download a file from a URL into ComfyUI's input folder so workflows (LoadImage etc.) can use it. Returns the input filename.",
+      {"url": {"type": "string"}, "filename": {"type": "string"}}, ["url"])
+async def t_download_url(ctx, a):
+    try:
+        data, ctype = await _download(a["url"])
+    except Exception as e:
+        return err(str(e))
+    name = a.get("filename") or Path(urllib.parse.urlparse(a["url"]).path).name or "download"
+    if not Path(name).suffix:
+        name += ".png" if "png" in ctype else ".jpg" if "image" in ctype else ".mp4" if "video" in ctype else ""
+    att = store.add_attachment(ctx.conv_id, name, data, ctype)
+    return ToolResult(f"Saved. Use input filename '{att['comfy_name'] or att['name']}' in LoadImage/LoadVideo nodes ({len(data)} bytes).")
+
+
+@tool("web_search", "Search the web with DuckDuckGo. Returns titles, URLs and snippets; follow up with fetch_url.",
+      {"query": {"type": "string"}, "max_results": {"type": "integer"}}, ["query"])
+async def t_web_search(ctx, a):
+    try:
+        async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=30)) as s:
+            async with s.post("https://html.duckduckgo.com/html/", data={"q": a["query"]}) as r:
+                html = await r.text()
+    except Exception as e:
+        return err(f"Search failed: {e}")
+    results = []
+    for m in re.finditer(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?(?:<a[^>]*class="result__snippet"[^>]*>(.*?)</a>)?', html, re.S):
+        href, title, snip = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)), re.sub(r"<[^>]+>", "", m.group(3) or "")
+        q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
+        if "uddg" in q:
+            href = q["uddg"][0]
+        import html as _h
+
+        results.append(f"{_h.unescape(title).strip()}\n  {href}\n  {_h.unescape(snip).strip()}")
+        if len(results) >= int(a.get("max_results") or 8):
+            break
+    return ToolResult("\n\n".join(results) or "No results (DuckDuckGo may be rate-limiting; try again shortly).")

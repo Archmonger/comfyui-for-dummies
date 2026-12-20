@@ -1,0 +1,367 @@
+"""Streaming clients for OpenAI Chat Completions, OpenAI Responses and Anthropic Messages.
+
+All three adapters consume the same neutral message list and yield the same events:
+    {"type": "text", "delta": str}
+    {"type": "reasoning", "delta": str}
+    {"type": "tool_call", "id": str, "name": str, "args": dict}
+    {"type": "usage", "input": int, "output": int}
+Neutral messages:
+    {"role": "system", "text": str}
+    {"role": "user", "parts": [{"type":"text","text"} | {"type":"image","mime","b64"} | {"type":"video","mime","b64"}]}
+    {"role": "assistant", "text": str, "tool_calls": [{"id","name","args"}]}
+    {"role": "tool", "id": str, "name": str, "text": str, "parts": [media parts]}
+"""
+from __future__ import annotations
+
+import json
+from typing import Any, AsyncIterator
+
+import aiohttp
+
+TIMEOUT = aiohttp.ClientTimeout(total=None, connect=30, sock_read=900)
+
+
+class LLMError(Exception):
+    pass
+
+
+def _headers(ep: dict[str, Any], extra: dict[str, str] | None = None) -> dict[str, str]:
+    h = {"Content-Type": "application/json", **(ep.get("extra_headers") or {}), **(extra or {})}
+    return h
+
+
+async def _sse(resp: aiohttp.ClientResponse) -> AsyncIterator[tuple[str | None, str]]:
+    event: str | None = None
+    async for raw in resp.content:
+        line = raw.decode("utf-8", "replace").rstrip("\r\n")
+        if not line:
+            event = None
+            continue
+        if line.startswith(":"):
+            continue
+        if line.startswith("event:"):
+            event = line[6:].strip()
+        elif line.startswith("data:"):
+            yield event, line[5:].strip()
+
+
+def _loads(s: str) -> dict[str, Any]:
+    if not s:
+        return {}
+    try:
+        v = json.loads(s)
+        return v if isinstance(v, dict) else {"value": v}
+    except Exception:
+        return {"_raw": s}
+
+
+async def _check(resp: aiohttp.ClientResponse) -> None:
+    if resp.status >= 400:
+        body = (await resp.text())[:1500]
+        raise LLMError(f"HTTP {resp.status} from model endpoint: {body}")
+
+
+def _data_url(p: dict[str, Any]) -> str:
+    return f"data:{p['mime']};base64,{p['b64']}"
+
+
+# ============================================================ OpenAI Chat Completions
+def _chat_messages(messages: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    out: list[dict[str, Any]] = []
+    for m in messages:
+        r = m["role"]
+        if r == "system":
+            out.append({"role": "system", "content": m["text"]})
+        elif r == "user":
+            parts = []
+            for p in m["parts"]:
+                if p["type"] == "text":
+                    parts.append({"type": "text", "text": p["text"]})
+                elif p["type"] == "image":
+                    parts.append({"type": "image_url", "image_url": {"url": _data_url(p)}})
+                elif p["type"] == "video":
+                    parts.append({"type": "video_url", "video_url": {"url": _data_url(p)}})
+            out.append({"role": "user", "content": parts if len(parts) != 1 or parts[0]["type"] != "text" else parts[0]["text"]})
+        elif r == "assistant":
+            msg: dict[str, Any] = {"role": "assistant", "content": m.get("text") or None}
+            if m.get("tool_calls"):
+                msg["tool_calls"] = [
+                    {"id": c["id"], "type": "function",
+                     "function": {"name": c["name"], "arguments": json.dumps(c["args"], ensure_ascii=False)}}
+                    for c in m["tool_calls"]
+                ]
+            out.append(msg)
+        elif r == "tool":
+            out.append({"role": "tool", "tool_call_id": m["id"], "content": m["text"] or "(no output)"})
+            if m.get("parts"):
+                # Tool messages can't carry media in this API: follow with a user message.
+                content: list[dict[str, Any]] = [
+                    {"type": "text", "text": f"[Media returned by tool call {m['name']}]"}]
+                for p in m["parts"]:
+                    if p["type"] == "image":
+                        content.append({"type": "image_url", "image_url": {"url": _data_url(p)}})
+                    elif p["type"] == "video":
+                        content.append({"type": "video_url", "video_url": {"url": _data_url(p)}})
+                    elif p["type"] == "text":
+                        content.append({"type": "text", "text": p["text"]})
+                out.append({"role": "user", "content": content})
+    return out
+
+
+async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[str, Any]]:
+    body: dict[str, Any] = {
+        "model": ep["model"],
+        "messages": _chat_messages(messages),
+        "stream": True,
+        "stream_options": {"include_usage": True},
+        "max_tokens": max_tokens,
+    }
+    if tools:
+        body["tools"] = [{"type": "function", "function": t} for t in tools]
+    if ep.get("reasoning_effort"):
+        body["reasoning_effort"] = ep["reasoning_effort"]
+    headers = _headers(ep)
+    if ep.get("api_key"):
+        headers["Authorization"] = f"Bearer {ep['api_key']}"
+    calls: dict[int, dict[str, Any]] = {}
+    async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
+        async with s.post(f"{ep['base_url']}/chat/completions", json=body, headers=headers) as resp:
+            await _check(resp)
+            async for _, data in _sse(resp):
+                if data == "[DONE]":
+                    break
+                j = _loads(data)
+                if j.get("error"):
+                    raise LLMError(str(j["error"]))
+                if j.get("usage"):
+                    u = j["usage"]
+                    yield {"type": "usage", "input": u.get("prompt_tokens", 0), "output": u.get("completion_tokens", 0)}
+                for ch in j.get("choices") or []:
+                    d = ch.get("delta") or {}
+                    rc = d.get("reasoning_content") or d.get("reasoning")
+                    if rc:
+                        yield {"type": "reasoning", "delta": rc}
+                    if d.get("content"):
+                        yield {"type": "text", "delta": d["content"]}
+                    for tc in d.get("tool_calls") or []:
+                        c = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
+                        if tc.get("id"):
+                            c["id"] = tc["id"]
+                        f = tc.get("function") or {}
+                        if f.get("name"):
+                            c["name"] += f["name"]
+                        if f.get("arguments"):
+                            c["args"] += f["arguments"]
+    for i in sorted(calls):
+        c = calls[i]
+        yield {"type": "tool_call", "id": c["id"] or f"call_{i}", "name": c["name"], "args": _loads(c["args"])}
+
+
+# ============================================================ OpenAI Responses
+def _responses_input(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    system = ""
+    items: list[dict[str, Any]] = []
+    for m in messages:
+        r = m["role"]
+        if r == "system":
+            system += m["text"] + "\n"
+        elif r == "user":
+            content = []
+            for p in m["parts"]:
+                if p["type"] == "text":
+                    content.append({"type": "input_text", "text": p["text"]})
+                elif p["type"] == "image":
+                    content.append({"type": "input_image", "image_url": _data_url(p)})
+                elif p["type"] == "video":
+                    content.append({"type": "input_video", "video_url": _data_url(p)})
+            items.append({"role": "user", "content": content})
+        elif r == "assistant":
+            if m.get("text"):
+                items.append({"role": "assistant", "content": [{"type": "output_text", "text": m["text"]}]})
+            for c in m.get("tool_calls") or []:
+                items.append({"type": "function_call", "call_id": c["id"], "name": c["name"],
+                              "arguments": json.dumps(c["args"], ensure_ascii=False)})
+        elif r == "tool":
+            items.append({"type": "function_call_output", "call_id": m["id"], "output": m["text"] or "(no output)"})
+            if m.get("parts"):
+                content = [{"type": "input_text", "text": f"[Media returned by tool call {m['name']}]"}]
+                for p in m["parts"]:
+                    if p["type"] == "image":
+                        content.append({"type": "input_image", "image_url": _data_url(p)})
+                    elif p["type"] == "video":
+                        content.append({"type": "input_video", "video_url": _data_url(p)})
+                    elif p["type"] == "text":
+                        content.append({"type": "input_text", "text": p["text"]})
+                items.append({"role": "user", "content": content})
+    return system.strip(), items
+
+
+async def _stream_responses(ep, messages, tools, max_tokens) -> AsyncIterator[dict[str, Any]]:
+    system, items = _responses_input(messages)
+    body: dict[str, Any] = {
+        "model": ep["model"], "input": items, "stream": True, "store": False,
+        "max_output_tokens": max_tokens,
+    }
+    if system:
+        body["instructions"] = system
+    if tools:
+        body["tools"] = [{"type": "function", **t} for t in tools]
+    if ep.get("reasoning_effort"):
+        body["reasoning"] = {"effort": ep["reasoning_effort"], "summary": "auto"}
+    headers = _headers(ep)
+    if ep.get("api_key"):
+        headers["Authorization"] = f"Bearer {ep['api_key']}"
+    async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
+        async with s.post(f"{ep['base_url']}/responses", json=body, headers=headers) as resp:
+            await _check(resp)
+            async for event, data in _sse(resp):
+                if data == "[DONE]":
+                    break
+                j = _loads(data)
+                t = j.get("type") or event
+                if t == "response.output_text.delta":
+                    yield {"type": "text", "delta": j.get("delta", "")}
+                elif t in ("response.reasoning_summary_text.delta", "response.reasoning_text.delta"):
+                    yield {"type": "reasoning", "delta": j.get("delta", "")}
+                elif t == "response.output_item.done":
+                    it = j.get("item") or {}
+                    if it.get("type") == "function_call":
+                        yield {"type": "tool_call", "id": it.get("call_id") or it.get("id"),
+                               "name": it.get("name", ""), "args": _loads(it.get("arguments", ""))}
+                elif t == "response.completed":
+                    u = (j.get("response") or {}).get("usage") or {}
+                    yield {"type": "usage", "input": u.get("input_tokens", 0), "output": u.get("output_tokens", 0)}
+                elif t in ("response.failed", "error"):
+                    raise LLMError(json.dumps(j.get("response", {}).get("error") or j)[:800])
+
+
+# ============================================================ Anthropic Messages
+def _anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[str, Any]]]:
+    def blocks(parts):
+        out = []
+        for p in parts:
+            if p["type"] == "text":
+                out.append({"type": "text", "text": p["text"]})
+            elif p["type"] == "image":
+                out.append({"type": "image", "source": {"type": "base64", "media_type": p["mime"], "data": p["b64"]}})
+            # Anthropic has no native video block; callers fall back to frames for this format.
+        return out
+
+    system = ""
+    out: list[dict[str, Any]] = []
+
+    def push(role: str, content: list[dict[str, Any]]):
+        if out and out[-1]["role"] == role:
+            out[-1]["content"].extend(content)  # consecutive same-role turns must merge
+        else:
+            out.append({"role": role, "content": content})
+
+    for m in messages:
+        r = m["role"]
+        if r == "system":
+            system += m["text"] + "\n"
+        elif r == "user":
+            push("user", blocks(m["parts"]))
+        elif r == "assistant":
+            c: list[dict[str, Any]] = []
+            if m.get("text"):
+                c.append({"type": "text", "text": m["text"]})
+            for tc in m.get("tool_calls") or []:
+                c.append({"type": "tool_use", "id": tc["id"], "name": tc["name"], "input": tc["args"]})
+            if c:
+                push("assistant", c)
+        elif r == "tool":
+            content = [{"type": "text", "text": m["text"] or "(no output)"}] + blocks(m.get("parts") or [])
+            push("user", [{"type": "tool_result", "tool_use_id": m["id"], "content": content}])
+    return system.strip(), out
+
+
+async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[dict[str, Any]]:
+    system, msgs = _anthropic_messages(messages)
+    body: dict[str, Any] = {"model": ep["model"], "messages": msgs, "max_tokens": max_tokens, "stream": True}
+    if system:
+        body["system"] = system
+    if tools:
+        body["tools"] = [
+            {"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in tools
+        ]
+    budgets = {"low": 2048, "medium": 8000, "high": 16000, "xhigh": 32000}
+    eff = (ep.get("reasoning_effort") or "").lower()
+    if eff in budgets and max_tokens > budgets[eff] + 1024:
+        body["thinking"] = {"type": "enabled", "budget_tokens": budgets[eff]}
+    headers = _headers(ep, {"anthropic-version": "2023-06-01"})
+    if ep.get("api_key"):
+        headers["x-api-key"] = ep["api_key"]
+    base = ep["base_url"]
+    url = f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
+    blocks: dict[int, dict[str, Any]] = {}
+    usage_in = 0
+    async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
+        async with s.post(url, json=body, headers=headers) as resp:
+            await _check(resp)
+            async for event, data in _sse(resp):
+                j = _loads(data)
+                t = j.get("type") or event
+                if t == "message_start":
+                    usage_in = ((j.get("message") or {}).get("usage") or {}).get("input_tokens", 0)
+                elif t == "content_block_start":
+                    cb = j.get("content_block") or {}
+                    blocks[j["index"]] = {"type": cb.get("type"), "id": cb.get("id"), "name": cb.get("name"), "json": ""}
+                elif t == "content_block_delta":
+                    d = j.get("delta") or {}
+                    if d.get("type") == "text_delta":
+                        yield {"type": "text", "delta": d.get("text", "")}
+                    elif d.get("type") == "thinking_delta":
+                        yield {"type": "reasoning", "delta": d.get("thinking", "")}
+                    elif d.get("type") == "input_json_delta":
+                        blocks[j["index"]]["json"] += d.get("partial_json", "")
+                elif t == "content_block_stop":
+                    b = blocks.pop(j["index"], None)
+                    if b and b["type"] == "tool_use":
+                        yield {"type": "tool_call", "id": b["id"], "name": b["name"], "args": _loads(b["json"])}
+                elif t == "message_delta":
+                    yield {"type": "usage", "input": usage_in, "output": (j.get("usage") or {}).get("output_tokens", 0)}
+                elif t == "error":
+                    raise LLMError(json.dumps(j.get("error") or j)[:800])
+
+
+# ============================================================ public API
+def stream_completion(ep: dict[str, Any], messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int):
+    fmt = ep["api_format"]
+    if fmt == "openai_chat":
+        return _stream_chat(ep, messages, tools, max_tokens)
+    if fmt == "openai_responses":
+        return _stream_responses(ep, messages, tools, max_tokens)
+    if fmt == "anthropic":
+        return _stream_anthropic(ep, messages, tools, max_tokens)
+    raise LLMError(f"unknown api_format {fmt}")
+
+
+async def list_models(ep: dict[str, Any]) -> list[dict[str, Any]]:
+    """Best-effort /models lookup, used by the settings UI to fill the model picker."""
+    headers = _headers(ep)
+    if ep["api_format"] == "anthropic":
+        headers["anthropic-version"] = "2023-06-01"
+        if ep.get("api_key"):
+            headers["x-api-key"] = ep["api_key"]
+        base = ep["base_url"]
+        url = f"{base}/models" if base.endswith("/v1") else f"{base}/v1/models"
+    else:
+        if ep.get("api_key"):
+            headers["Authorization"] = f"Bearer {ep['api_key']}"
+        url = f"{ep['base_url']}/models"
+    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+        async with s.get(url, headers=headers) as resp:
+            await _check(resp)
+            j = await resp.json(content_type=None)
+    out = []
+    for m in j.get("data", []):
+        arch = m.get("architecture") or {}
+        mods = arch.get("input_modalities") or []
+        out.append({
+            "id": m.get("id"),
+            "video": "video" in mods,
+            "images": ("image" in mods) if mods else None,
+            "efforts": m.get("reasoning_efforts") or [],
+        })
+    return out

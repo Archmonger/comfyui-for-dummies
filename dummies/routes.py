@@ -1,0 +1,195 @@
+"""HTTP API + static UI, mounted under /dummies on the ComfyUI server."""
+from __future__ import annotations
+
+import json
+from pathlib import Path
+
+from aiohttp import web
+
+from . import agent, config, llm, store, tools
+
+ROOT = Path(__file__).resolve().parent.parent
+STATIC = ROOT / "static"
+
+
+def _json(data, status=200):
+    return web.json_response(data, status=status, dumps=lambda o: json.dumps(o, ensure_ascii=False))
+
+
+def _public_msg(m: dict) -> dict:
+    """Message as the UI needs it (rebuild display media for tool/user messages)."""
+    m = dict(m)
+    if m["role"] == "tool":
+        shown = list(m.get("display") or [])
+        for ref in m.get("attach") or []:
+            if ref["kind"] == "image":
+                shown.append({"kind": "image", "url": tools.media_url(ref["path"]), "name": Path(ref["path"]).name})
+        m["display"] = shown
+        m.pop("attach", None)
+    if m["role"] == "user":
+        m["attachments"] = [
+            {"id": a["id"], "name": a["name"], "kind": a["kind"], "url": tools.media_url("att:" + a["id"])}
+            for a in m.get("attachments") or []
+        ]
+    return m
+
+
+def register(routes: web.RouteTableDef) -> None:
+    @routes.get("/dummies")
+    async def _redir(request):
+        raise web.HTTPFound("/dummies/")
+
+    @routes.get("/dummies/")
+    async def index(request):
+        return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
+
+    routes.static("/dummies/static", str(STATIC), follow_symlinks=True)
+
+    # ------------------------------------------------------------ settings
+    @routes.get("/dummies/api/settings")
+    async def get_settings(request):
+        return _json(config.public_settings())
+
+    @routes.put("/dummies/api/settings")
+    async def put_settings(request):
+        saved = config.save_settings(await request.json())
+        return _json(config.public_settings(saved))
+
+    @routes.post("/dummies/api/endpoint-models")
+    async def endpoint_models(request):
+        body = await request.json()
+        ep = config.normalize_endpoint(body)
+        if ep["api_key"] in (config.SECRET_MASK, ""):
+            stored = next((e for e in config.load_settings()["endpoints"] if e["id"] == body.get("id")), None)
+            if stored:
+                ep["api_key"] = stored["api_key"]
+        try:
+            return _json({"models": await llm.list_models(ep)})
+        except Exception as e:
+            return _json({"error": str(e)}, 502)
+
+    # ------------------------------------------------------------ conversations
+    @routes.get("/dummies/api/conversations")
+    async def list_convs(request):
+        return _json([{**c, "running": agent.is_running(c["id"])} for c in store.list_conversations()])
+
+    @routes.post("/dummies/api/conversations")
+    async def new_conv(request):
+        return _json(store.create_conversation())
+
+    @routes.get("/dummies/api/conversations/{cid}")
+    async def get_conv(request):
+        cid = request.match_info["cid"]
+        c = store.get_conversation(cid)
+        if not c:
+            return _json({"error": "not found"}, 404)
+        running = agent.is_running(cid)
+        msgs = store.get_messages(cid)
+        if running:  # the live run replays its own events, so hide its persisted messages
+            base = agent.RUNS[cid].base_msg_id
+            msgs = [m for m in msgs if m["id"] < base]
+        return _json({**c, "running": running, "messages": [_public_msg(m) for m in msgs]})
+
+    @routes.patch("/dummies/api/conversations/{cid}")
+    async def patch_conv(request):
+        store.rename_conversation(request.match_info["cid"], (await request.json()).get("title", ""))
+        return _json({"ok": True})
+
+    @routes.delete("/dummies/api/conversations/{cid}")
+    async def del_conv(request):
+        cid = request.match_info["cid"]
+        await agent.cancel(cid)
+        store.delete_conversation(cid)
+        return _json({"ok": True})
+
+    def _endpoint(body):
+        ep = config.get_endpoint(body.get("endpoint_id"))
+        if not ep or not ep["base_url"] or not ep["model"]:
+            raise web.HTTPBadRequest(text=json.dumps({"error": "No model endpoint configured. Open Settings to add one."}),
+                                     content_type="application/json")
+        return ep
+
+    @routes.post("/dummies/api/conversations/{cid}/messages")
+    async def send(request):
+        cid = request.match_info["cid"]
+        if not store.get_conversation(cid):
+            return _json({"error": "not found"}, 404)
+        if agent.is_running(cid):
+            return _json({"error": "The assistant is still working on the previous message."}, 409)
+        body = await request.json()
+        text = (body.get("text") or "").strip()
+        if not text and not body.get("attachments"):
+            return _json({"error": "empty message"}, 400)
+        await agent.start_turn(cid, text, body.get("attachments") or [], _endpoint(body))
+        return _json({"ok": True}, 202)
+
+    @routes.post("/dummies/api/conversations/{cid}/regenerate")
+    async def regen(request):
+        cid = request.match_info["cid"]
+        if agent.is_running(cid):
+            return _json({"error": "busy"}, 409)
+        try:
+            await agent.start_regenerate(cid, _endpoint(await request.json() if request.can_read_body else {}))
+        except ValueError as e:
+            return _json({"error": str(e)}, 400)
+        return _json({"ok": True}, 202)
+
+    @routes.post("/dummies/api/conversations/{cid}/cancel")
+    async def cancel(request):
+        return _json({"cancelled": await agent.cancel(request.match_info["cid"])})
+
+    @routes.get("/dummies/api/conversations/{cid}/stream")
+    async def stream(request):
+        cid = request.match_info["cid"]
+        rs = agent.RUNS.get(cid)
+        resp = web.StreamResponse(headers={
+            "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+        })
+        await resp.prepare(request)
+        if not rs:
+            await resp.write(b"data: " + json.dumps({"type": "done"}).encode() + b"\n\n")
+            return resp
+        i = int(request.query.get("from", 0))
+        try:
+            while True:
+                async with rs.cond:
+                    while i >= len(rs.events) and not rs.finished:
+                        try:
+                            await asyncio.wait_for(rs.cond.wait(), 15)
+                        except asyncio.TimeoutError:
+                            await resp.write(b": keepalive\n\n")
+                    batch = rs.events[i:]
+                for ev in batch:
+                    if ev["type"] == "user_message":
+                        ev = {**ev, "message": _public_msg(ev["message"])}
+                    await resp.write(b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n")
+                i += len(batch)
+                if rs.finished and i >= len(rs.events):
+                    break
+        except (ConnectionResetError, asyncio.CancelledError):
+            pass
+        return resp
+
+    # ------------------------------------------------------------ uploads / media
+    @routes.post("/dummies/api/uploads")
+    async def upload(request):
+        reader = await request.multipart()
+        out = []
+        async for part in reader:
+            if part.name != "file" or not part.filename:
+                continue
+            data = await part.read(decode=False)
+            a = store.add_attachment(None, part.filename, bytes(data), part.headers.get("Content-Type"))
+            out.append({"id": a["id"], "name": a["name"], "kind": a["kind"], "size": a["size"],
+                        "url": tools.media_url("att:" + a["id"])})
+        return _json(out)
+
+    @routes.get("/dummies/api/media")
+    async def media(request):
+        p = tools.resolve_ref(request.query.get("ref", ""))
+        if not p or not p.exists() or not tools.is_servable(p):
+            return web.Response(status=404, text="not found")
+        return web.FileResponse(p, headers={"Cache-Control": "private, max-age=3600"})
+
+
+import asyncio  # noqa: E402  (used inside stream handler)

@@ -1,0 +1,209 @@
+"""SQLite conversation store + attachment files."""
+from __future__ import annotations
+
+import json
+import mimetypes
+import re
+import shutil
+import sqlite3
+import threading
+import time
+import uuid
+from pathlib import Path
+from typing import Any
+
+from .config import data_dir
+
+_local = threading.local()
+_init_lock = threading.Lock()
+_inited: set[str] = set()
+
+IMAGE_EXT = {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".tif", ".tiff"}
+VIDEO_EXT = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v", ".gifv"}
+AUDIO_EXT = {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus"}
+TEXT_EXT = {
+    ".txt", ".md", ".json", ".csv", ".yaml", ".yml", ".py", ".js", ".ts", ".html", ".xml",
+    ".log", ".toml", ".ini", ".srt", ".vtt", ".tsv",
+}
+
+
+def kind_for(name: str, mime: str | None = None) -> str:
+    ext = Path(name).suffix.lower()
+    mime = mime or mimetypes.guess_type(name)[0] or ""
+    if ext in IMAGE_EXT or mime.startswith("image/"):
+        return "image"
+    if ext in VIDEO_EXT or mime.startswith("video/"):
+        return "video"
+    if ext in AUDIO_EXT or mime.startswith("audio/"):
+        return "audio"
+    if ext in TEXT_EXT or mime.startswith("text/"):
+        return "text"
+    return "file"
+
+
+def _db() -> sqlite3.Connection:
+    path = str(data_dir() / "conversations.db")
+    conn = getattr(_local, "conn", None)
+    if conn is None or getattr(_local, "path", None) != path:
+        conn = sqlite3.connect(path, timeout=30)
+        conn.row_factory = sqlite3.Row
+        conn.execute("PRAGMA journal_mode=WAL")
+        conn.execute("PRAGMA foreign_keys=ON")
+        _local.conn, _local.path = conn, path
+    with _init_lock:
+        if path not in _inited:
+            conn.executescript(
+                """
+                CREATE TABLE IF NOT EXISTS conversations(
+                    id TEXT PRIMARY KEY, title TEXT NOT NULL,
+                    created REAL NOT NULL, updated REAL NOT NULL, endpoint_id TEXT);
+                CREATE TABLE IF NOT EXISTS messages(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    role TEXT NOT NULL, body TEXT NOT NULL, created REAL NOT NULL);
+                CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id);
+                CREATE TABLE IF NOT EXISTS attachments(
+                    id TEXT PRIMARY KEY, conv_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL,
+                    mime TEXT, size INTEGER, path TEXT NOT NULL, comfy_name TEXT, created REAL NOT NULL);
+                """
+            )
+            conn.commit()
+            _inited.add(path)
+    return conn
+
+
+# ---------------------------------------------------------------- conversations
+def create_conversation(title: str = "New chat", endpoint_id: str | None = None) -> dict[str, Any]:
+    cid = uuid.uuid4().hex[:16]
+    now = time.time()
+    db = _db()
+    db.execute(
+        "INSERT INTO conversations(id,title,created,updated,endpoint_id) VALUES(?,?,?,?,?)",
+        (cid, title, now, now, endpoint_id),
+    )
+    db.commit()
+    return get_conversation(cid)  # type: ignore[return-value]
+
+
+def get_conversation(cid: str) -> dict[str, Any] | None:
+    r = _db().execute("SELECT * FROM conversations WHERE id=?", (cid,)).fetchone()
+    return dict(r) if r else None
+
+
+def list_conversations() -> list[dict[str, Any]]:
+    rows = _db().execute("SELECT * FROM conversations ORDER BY updated DESC").fetchall()
+    return [dict(r) for r in rows]
+
+
+def rename_conversation(cid: str, title: str) -> None:
+    db = _db()
+    db.execute("UPDATE conversations SET title=? WHERE id=?", (title.strip()[:120] or "New chat", cid))
+    db.commit()
+
+
+def touch_conversation(cid: str) -> None:
+    db = _db()
+    db.execute("UPDATE conversations SET updated=? WHERE id=?", (time.time(), cid))
+    db.commit()
+
+
+def delete_conversation(cid: str) -> None:
+    db = _db()
+    rows = db.execute("SELECT path FROM attachments WHERE conv_id=?", (cid,)).fetchall()
+    for r in rows:
+        shutil.rmtree(Path(r["path"]).parent, ignore_errors=True)
+    db.execute("DELETE FROM attachments WHERE conv_id=?", (cid,))
+    db.execute("DELETE FROM conversations WHERE id=?", (cid,))
+    db.commit()
+
+
+# ---------------------------------------------------------------- messages
+def add_message(cid: str, role: str, body: dict[str, Any]) -> int:
+    db = _db()
+    cur = db.execute(
+        "INSERT INTO messages(conv_id,role,body,created) VALUES(?,?,?,?)",
+        (cid, role, json.dumps(body, ensure_ascii=False), time.time()),
+    )
+    db.execute("UPDATE conversations SET updated=? WHERE id=?", (time.time(), cid))
+    db.commit()
+    return int(cur.lastrowid)
+
+
+def get_messages(cid: str) -> list[dict[str, Any]]:
+    rows = _db().execute("SELECT * FROM messages WHERE conv_id=? ORDER BY id", (cid,)).fetchall()
+    out = []
+    for r in rows:
+        body = json.loads(r["body"])
+        body["id"] = r["id"]
+        body["role"] = r["role"]
+        body["created"] = r["created"]
+        out.append(body)
+    return out
+
+
+def delete_messages_from(cid: str, message_id: int) -> None:
+    db = _db()
+    db.execute("DELETE FROM messages WHERE conv_id=? AND id>=?", (cid, message_id))
+    db.commit()
+
+
+# ---------------------------------------------------------------- attachments
+def safe_name(name: str) -> str:
+    name = Path(name).name or "file"
+    name = re.sub(r"[^\w.\- ()]+", "_", name).strip(" .") or "file"
+    return name[:120]
+
+
+def comfy_input_dir() -> Path:
+    import folder_paths  # type: ignore
+
+    return Path(folder_paths.get_input_directory())
+
+
+def add_attachment(
+    conv_id: str | None, name: str, data: bytes, mime: str | None = None, copy_to_comfy: bool = True
+) -> dict[str, Any]:
+    aid = uuid.uuid4().hex[:12]
+    name = safe_name(name)
+    folder = data_dir() / "attachments" / aid
+    folder.mkdir(parents=True, exist_ok=True)
+    path = folder / name
+    path.write_bytes(data)
+    kind = kind_for(name, mime)
+    comfy_name = None
+    if copy_to_comfy and kind in ("image", "video", "audio"):
+        # Prefix keeps names unique so uploads never clobber each other in input/.
+        comfy_name = f"dummies_{aid}_{name}"
+        try:
+            shutil.copyfile(path, comfy_input_dir() / comfy_name)
+        except Exception:
+            comfy_name = None
+    db = _db()
+    db.execute(
+        "INSERT INTO attachments(id,conv_id,name,kind,mime,size,path,comfy_name,created) VALUES(?,?,?,?,?,?,?,?,?)",
+        (aid, conv_id, name, kind, mime or mimetypes.guess_type(name)[0], len(data), str(path), comfy_name, time.time()),
+    )
+    db.commit()
+    return get_attachment(aid)  # type: ignore[return-value]
+
+
+def get_attachment(aid: str) -> dict[str, Any] | None:
+    r = _db().execute("SELECT * FROM attachments WHERE id=?", (aid,)).fetchone()
+    return dict(r) if r else None
+
+
+def bind_attachment(aid: str, conv_id: str) -> None:
+    db = _db()
+    db.execute("UPDATE attachments SET conv_id=? WHERE id=?", (conv_id, aid))
+    db.commit()
+
+
+def find_attachment_by_name(name: str, conv_id: str | None = None) -> dict[str, Any] | None:
+    db = _db()
+    for col in ("comfy_name", "name"):
+        q = f"SELECT * FROM attachments WHERE {col}=?" + (" AND conv_id=?" if conv_id else "")
+        args = (name, conv_id) if conv_id else (name,)
+        r = db.execute(q + " ORDER BY created DESC", args).fetchone()
+        if r:
+            return dict(r)
+    return None

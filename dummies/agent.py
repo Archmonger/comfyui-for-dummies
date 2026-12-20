@@ -1,0 +1,289 @@
+"""The agent loop: stream the model, run tools, persist everything, broadcast events."""
+from __future__ import annotations
+
+import asyncio
+import datetime as dt
+import json
+import time
+from pathlib import Path
+from typing import Any
+
+from . import media, store, tools
+from .config import load_settings
+from .llm import LLMError, stream_completion
+
+SYSTEM_PROMPT = """You are ComfyUI For Dummies, a friendly assistant that makes ComfyUI easy for people who don't know how it works. \
+The user describes what they want (an image, a video, an edit, a transformation of something they attached) in plain language, \
+and YOU do the technical work: you choose the workflow, pick every parameter, run it on their ComfyUI server, check the result, and explain it simply.
+
+How to work:
+- Never ask the user for technical settings (steps, CFG, sampler, resolution, model files, seeds). Decide them yourself using sensible defaults for the model. Only ask a question when the request is genuinely ambiguous or missing something only they can provide.
+- Start by finding a suitable workflow: list_workflows (the user's own), then search_templates (built-in examples), then search_comfy_hub / web_search if needed. Read it with read_workflow, and use list_models to pick model files that are actually installed. Prefer reusing or editing a proven workflow over building one from scratch.
+- When creating or changing workflows use save_workflow / edit_workflow (ComfyUI API format). Use search_nodes and get_node_info to confirm node and input names before using them; fix any validation problems that come back.
+- Run with run_workflow and set every parameter through `inputs` ("<node_id>.<input>": value). Use a random seed (-1) unless the user wants repeatability. For images the user attached, workflows must load them through their *input filename* given in the attachment note.
+- After running, LOOK at the result with view_image / view_video before answering. If it is wrong (garbled, off-prompt, failed), adjust the prompt/parameters or workflow and try again, within reason.
+- Generated files are shown to the user automatically in the chat; do not paste file paths at them. Briefly say what you made and any useful choices, in plain language. Offer natural next steps (variations, upscaling, animating).
+- Be honest about failures and limits (missing models, out-of-memory, nodes not installed). Do not invent file names, node names or models: look them up.
+- Be concise. Don't dump JSON or tool output at the user unless asked.
+"""
+
+_media_cache: dict[tuple[str, float, str], dict[str, Any]] = {}
+
+
+async def _part_for(ref: dict[str, Any], ep: dict[str, Any]) -> list[dict[str, Any]]:
+    kind, path = ref["kind"], ref["path"]
+    try:
+        if kind == "image":
+            if ep.get("supports_images") is False:
+                return [{"type": "text", "text": f"[image {Path(path).name} omitted: model has no vision]"}]
+            mime, b64 = media.image_to_b64(path)
+            parts: list[dict[str, Any]] = []
+            if ref.get("label"):
+                parts.append({"type": "text", "text": f"[{ref['label']}]"})
+            parts.append({"type": "image", "mime": mime, "b64": b64})
+            return parts
+        if kind == "video":
+            native = ep.get("supports_video") and ep["api_format"] != "anthropic"
+            key = (path, Path(path).stat().st_mtime, "native" if native else "frames")
+            if key in _media_cache:
+                return _media_cache[key]["parts"]
+            if native:
+                mime, b64 = await media.video_for_native(path)
+                parts = [{"type": "video", "mime": mime, "b64": b64}]
+            else:
+                frames = await media.sample_frames(path, max_frames=8)
+                parts = []
+                for mime, b64, t in frames:
+                    parts.append({"type": "text", "text": f"[frame at {t:.1f}s]"})
+                    parts.append({"type": "image", "mime": mime, "b64": b64})
+            if len(_media_cache) > 8:
+                _media_cache.pop(next(iter(_media_cache)))
+            _media_cache[key] = {"parts": parts}
+            return parts
+    except Exception as e:  # media problems must not kill the turn
+        return [{"type": "text", "text": f"[could not load {Path(path).name}: {e}]"}]
+    return []
+
+
+async def _user_parts(msg: dict[str, Any], ep: dict[str, Any], keep_media: bool) -> list[dict[str, Any]]:
+    parts: list[dict[str, Any]] = []
+    for att in msg.get("attachments") or []:
+        note = f"[Attached file: {att['name']}"
+        if att.get("comfy_name"):
+            note += f" — available to workflows as input file '{att['comfy_name']}'"
+        note += f", kind={att['kind']}]"
+        parts.append({"type": "text", "text": note})
+        if att["kind"] == "text":
+            try:
+                txt = Path(att["path"]).read_text("utf-8", "replace")
+                parts.append({"type": "text", "text": "```\n" + tools.clip(txt, 20000) + "\n```"})
+            except Exception:
+                pass
+        elif att["kind"] in ("image", "video") and keep_media:
+            parts += await _part_for({"kind": att["kind"], "path": att["path"]}, ep)
+        elif att["kind"] in ("image", "video"):
+            parts.append({"type": "text", "text": "[media omitted from older context; use view_image/view_video to look again]"})
+    parts.append({"type": "text", "text": msg.get("text") or "(no text)"})
+    return parts
+
+
+async def prepare(history: list[dict[str, Any]], ep: dict[str, Any]) -> list[dict[str, Any]]:
+    """Persisted messages -> neutral message list (with media re-encoded for the model)."""
+    s = load_settings()
+    extra = (s.get("extra_instructions") or "").strip()
+    system = SYSTEM_PROMPT + f"\nToday is {dt.date.today().isoformat()}." + (f"\n\nUser's standing instructions:\n{extra}" if extra else "")
+    out: list[dict[str, Any]] = [{"role": "system", "text": system}]
+    last_user_ids = [m["id"] for m in history if m["role"] == "user"][-4:]
+    media_tool_ids = [m["id"] for m in history if m["role"] == "tool" and m.get("attach")][-3:]
+    pending: set[str] = set()
+
+    def close_pending():
+        for cid in list(pending):
+            out.append({"role": "tool", "id": cid, "name": "?", "text": "(cancelled before completion)", "parts": []})
+        pending.clear()
+
+    for m in history:
+        r = m["role"]
+        if r == "user":
+            close_pending()
+            out.append({"role": "user", "parts": await _user_parts(m, ep, m["id"] in last_user_ids)})
+        elif r == "assistant":
+            close_pending()
+            calls = m.get("tool_calls") or []
+            out.append({"role": "assistant", "text": m.get("text") or "", "tool_calls": calls})
+            pending.update(c["id"] for c in calls)
+        elif r == "tool":
+            pending.discard(m["tool_call_id"])
+            parts: list[dict[str, Any]] = []
+            for ref in m.get("attach") or []:
+                if m["id"] in media_tool_ids:
+                    parts += await _part_for(ref, ep)
+                else:
+                    parts.append({"type": "text", "text": f"[{ref['kind']} omitted from older context]"})
+            out.append({"role": "tool", "id": m["tool_call_id"], "name": m.get("name", ""), "text": m.get("text", ""), "parts": parts})
+    close_pending()
+    # Drop empty assistant turns (can break strict APIs).
+    return [m for m in out if not (m["role"] == "assistant" and not m.get("text") and not m.get("tool_calls"))]
+
+
+class RunState:
+    def __init__(self, conv_id: str):
+        self.conv_id = conv_id
+        self.events: list[dict[str, Any]] = []
+        self.cond = asyncio.Condition()
+        self.finished = False
+        self.task: asyncio.Task | None = None
+        self.base_msg_id = 0
+
+    async def emit(self, ev: dict[str, Any]) -> None:
+        async with self.cond:
+            self.events.append(ev)
+            self.cond.notify_all()
+
+
+RUNS: dict[str, RunState] = {}
+
+
+def is_running(conv_id: str) -> bool:
+    rs = RUNS.get(conv_id)
+    return bool(rs and not rs.finished)
+
+
+async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoint: dict[str, Any]) -> RunState:
+    atts = []
+    for aid in attachment_ids:
+        a = store.get_attachment(aid)
+        if a:
+            store.bind_attachment(aid, conv_id)
+            atts.append({k: a[k] for k in ("id", "name", "kind", "mime", "path", "comfy_name")})
+    mid = store.add_message(conv_id, "user", {"text": text, "attachments": atts})
+    conv = store.get_conversation(conv_id)
+    if conv and conv["title"] == "New chat":
+        store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
+    return await _begin(conv_id, endpoint, mid)
+
+
+async def start_regenerate(conv_id: str, endpoint: dict[str, Any]) -> RunState:
+    msgs = store.get_messages(conv_id)
+    users = [m for m in msgs if m["role"] == "user"]
+    if not users:
+        raise ValueError("Nothing to regenerate.")
+    last = users[-1]
+    store.delete_messages_from(conv_id, last["id"] + 1)
+    return await _begin(conv_id, endpoint, last["id"], replay_user=True)
+
+
+async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int, replay_user: bool = False) -> RunState:
+    rs = RunState(conv_id)
+    rs.base_msg_id = first_msg_id
+    RUNS[conv_id] = rs
+    user = next((m for m in store.get_messages(conv_id) if m["id"] == first_msg_id), None)
+    if user:
+        await rs.emit({"type": "user_message", "message": user})
+    rs.task = asyncio.create_task(_run(rs, endpoint))
+    return rs
+
+
+async def cancel(conv_id: str) -> bool:
+    rs = RUNS.get(conv_id)
+    if rs and rs.task and not rs.finished:
+        rs.task.cancel()
+        return True
+    return False
+
+
+async def _run(rs: RunState, ep: dict[str, Any]) -> None:
+    cid = rs.conv_id
+    settings = load_settings()
+    max_rounds = int(settings.get("max_tool_rounds") or 40)
+    max_tokens = int(settings.get("max_output_tokens") or 16000)
+    text = reasoning = ""
+    calls: list[dict[str, Any]] = []
+    try:
+        for rnd in range(max_rounds):
+            history = store.get_messages(cid)
+            msgs = await prepare(history, ep)
+            text = reasoning = ""
+            calls = []
+            usage: dict[str, Any] = {}
+            await rs.emit({"type": "assistant_start"})
+            async for ev in stream_completion(ep, msgs, tools.specs(), max_tokens):
+                t = ev["type"]
+                if t == "text":
+                    text += ev["delta"]
+                    await rs.emit({"type": "text", "delta": ev["delta"]})
+                elif t == "reasoning":
+                    reasoning += ev["delta"]
+                    await rs.emit({"type": "reasoning", "delta": ev["delta"]})
+                elif t == "tool_call":
+                    calls.append({"id": ev["id"], "name": ev["name"], "args": ev["args"]})
+                    await rs.emit({"type": "tool_call", "id": ev["id"], "name": ev["name"], "args": ev["args"]})
+                elif t == "usage":
+                    usage = {"input": ev["input"], "output": ev["output"]}
+            mid = store.add_message(cid, "assistant", {"text": text, "reasoning": reasoning, "tool_calls": calls, "usage": usage})
+            await rs.emit({"type": "assistant_end", "id": mid, "usage": usage})
+            text = reasoning = ""
+            pending_calls, calls = calls, []
+            if not pending_calls:
+                return
+            for i, c in enumerate(pending_calls):
+                await _exec_tool(rs, ep, c)
+        store.add_message(cid, "error", {"text": f"Stopped after {max_rounds} tool rounds. Say 'continue' to keep going."})
+        await rs.emit({"type": "error", "message": f"Stopped after {max_rounds} tool rounds. Say 'continue' to keep going."})
+    except asyncio.CancelledError:
+        # Persist what we have so history stays coherent, then answer any dangling tool calls.
+        if text or calls:
+            store.add_message(cid, "assistant", {"text": text, "reasoning": reasoning, "tool_calls": calls})
+        for c in calls:
+            store.add_message(cid, "tool", {"tool_call_id": c["id"], "name": c["name"], "text": "(cancelled by user)", "is_error": True})
+        store.add_message(cid, "error", {"text": "Stopped."})
+        await rs.emit({"type": "error", "message": "Stopped."})
+    except LLMError as e:
+        store.add_message(cid, "error", {"text": str(e)})
+        await rs.emit({"type": "error", "message": str(e)})
+    except Exception as e:  # pragma: no cover
+        import traceback
+
+        traceback.print_exc()
+        store.add_message(cid, "error", {"text": f"Internal error: {e}"})
+        await rs.emit({"type": "error", "message": f"Internal error: {e}"})
+    finally:
+        rs.finished = True
+        await rs.emit({"type": "done"})
+
+
+async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> None:
+    t = tools.REGISTRY.get(c["name"])
+
+    async def progress(p: dict[str, Any]) -> None:
+        await rs.emit({"type": "tool_progress", "id": c["id"], **p})
+
+    ctx = tools.ToolContext(rs.conv_id, ep, progress)
+    t0 = time.time()
+    try:
+        if not t:
+            res = tools.err(f"Unknown tool '{c['name']}'. Available: {', '.join(tools.REGISTRY)}")
+        elif "_raw" in c["args"]:
+            res = tools.err("Your arguments were not valid JSON. Call the tool again with a valid JSON object.")
+        else:
+            res = await t.handler(ctx, c["args"])
+    except asyncio.CancelledError:
+        store.add_message(rs.conv_id, "tool", {"tool_call_id": c["id"], "name": c["name"], "text": "(cancelled by user)", "is_error": True})
+        raise
+    except Exception as e:
+        import traceback
+
+        traceback.print_exc()
+        res = tools.err(f"Tool crashed: {type(e).__name__}: {e}")
+    body = {
+        "tool_call_id": c["id"], "name": c["name"], "text": res.text, "is_error": res.is_error,
+        "attach": res.attach, "display": res.display, "seconds": round(time.time() - t0, 1),
+    }
+    mid = store.add_message(rs.conv_id, "tool", body)
+    # UI gets a display-friendly view: attached media is shown too.
+    shown = list(res.display)
+    for ref in res.attach:
+        if ref["kind"] == "image":
+            shown.append({"kind": "image", "url": tools.media_url(ref["path"]), "name": Path(ref["path"]).name})
+    await rs.emit({"type": "tool_result", "id": c["id"], "message_id": mid, "text": res.text, "is_error": res.is_error,
+                   "display": shown, "seconds": body["seconds"]})

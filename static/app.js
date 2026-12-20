@@ -1,0 +1,348 @@
+import { renderMarkdown } from "./md.js";
+
+const $ = (s, el = document) => el.querySelector(s);
+const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
+const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
+const api = async (path, opts = {}) => {
+  const r = await fetch("/dummies/api" + path, { headers: opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}, ...opts,
+    body: opts.body instanceof FormData ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined });
+  const j = await r.json().catch(() => ({}));
+  if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
+  return j;
+};
+
+const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null };
+const messagesEl = $("#messages");
+
+// ------------------------------------------------------------------ rendering
+function scrollDown(force) {
+  const near = messagesEl.scrollHeight - messagesEl.scrollTop - messagesEl.clientHeight < 160;
+  if (force || near) messagesEl.scrollTop = messagesEl.scrollHeight;
+}
+
+function mediaNode(m) {
+  if (m.kind === "image") { const i = el("img"); i.src = m.url; i.loading = "lazy"; i.alt = m.name || ""; i.onclick = () => openLightbox(m.url); return i; }
+  if (m.kind === "video") { const v = el("video"); v.src = m.url; v.controls = true; v.loop = true; v.preload = "metadata"; return v; }
+  if (m.kind === "audio") { const a = el("audio"); a.src = m.url; a.controls = true; return a; }
+  const a = el("a", "filechip", `📄 ${esc(m.name || "file")}`); a.href = m.url; a.target = "_blank"; return a;
+}
+function mediaBlock(items) {
+  const d = el("div", "media");
+  items.forEach((m) => d.appendChild(mediaNode(m)));
+  return d;
+}
+function openLightbox(url) {
+  const lb = $("#lightbox"); lb.innerHTML = ""; const i = el("img"); i.src = url; lb.appendChild(i); lb.hidden = false;
+  lb.onclick = () => (lb.hidden = true);
+}
+
+function ensureAssistant() {
+  if (!state.cur) {
+    $("#empty")?.remove();
+    const m = el("div", "msg assistant");
+    state.cur = { root: m, bubble: null, text: "", think: null, thinkText: "", tools: {}, raf: 0 };
+    messagesEl.appendChild(m);
+  }
+  return state.cur;
+}
+
+function renderBubble(c) {
+  if (c.raf) return;
+  c.raf = requestAnimationFrame(() => {
+    c.raf = 0;
+    if (c.bubble) { c.bubble.innerHTML = renderMarkdown(c.text); c.bubble.classList.toggle("cursor", c.streaming); scrollDown(); }
+  });
+}
+
+function handleEvent(ev) {
+  switch (ev.type) {
+    case "user_message": return addUser(ev.message);
+    case "assistant_start": {
+      const c = ensureAssistant();
+      c.bubble = null; c.text = ""; c.think = null; c.thinkText = ""; c.streaming = true;
+      break;
+    }
+    case "reasoning": {
+      const c = ensureAssistant();
+      if (!c.think) {
+        c.think = el("details", "think", `<summary>💭 Thinking…</summary><div class="body"></div>`);
+        c.root.appendChild(c.think);
+      }
+      c.thinkText += ev.delta; $(".body", c.think).textContent = c.thinkText;
+      scrollDown(); break;
+    }
+    case "text": {
+      const c = ensureAssistant();
+      if (!c.bubble) { c.bubble = el("div", "bubble cursor"); c.root.appendChild(c.bubble); }
+      c.text += ev.delta; renderBubble(c); break;
+    }
+    case "tool_call": {
+      const c = ensureAssistant();
+      if (c.bubble) c.bubble.classList.remove("cursor");
+      const d = el("details", "tool");
+      d.innerHTML = `<summary><span>🔧</span><span class="tname">${esc(ev.name)}</span><span class="brief">${esc(brief(ev.args))}</span><span class="st">running…</span></summary>
+        <div class="body"><div class="args">${esc(JSON.stringify(ev.args, null, 2))}</div><div class="res"></div></div>
+        <div class="progress-label"></div><div class="progressbar" hidden><div></div></div>`;
+      c.root.appendChild(d); c.tools[ev.id] = d; scrollDown(); break;
+    }
+    case "tool_progress": {
+      const d = state.cur?.tools[ev.id]; if (!d) break;
+      const lab = $(".progress-label", d), bar = $(".progressbar", d);
+      let t = ev.stage === "queued" ? "Queued…" : ev.stage === "starting" ? "Starting…" : `Running${ev.title ? ": " + ev.title : ""}`;
+      if (ev.max) { t += ` — step ${ev.value}/${ev.max}`; bar.hidden = false; $("div", bar).style.width = `${(100 * ev.value) / ev.max}%`; }
+      lab.textContent = t; break;
+    }
+    case "tool_result": {
+      const c = ensureAssistant();
+      const d = c.tools[ev.id];
+      if (d) {
+        d.classList.add(ev.is_error ? "err" : "ok");
+        $(".st", d).textContent = ev.is_error ? `✗ failed` : `✓ ${ev.seconds ?? ""}s`;
+        $(".res", d).textContent = ev.text.slice(0, 4000);
+        $(".progress-label", d).remove(); $(".progressbar", d).remove();
+        if (ev.display?.length) c.root.appendChild(mediaBlock(ev.display));
+      }
+      scrollDown(); break;
+    }
+    case "assistant_end": {
+      const c = state.cur; if (!c) break;
+      c.streaming = false; if (c.bubble) { c.bubble.classList.remove("cursor"); c.bubble.innerHTML = renderMarkdown(c.text); }
+      if (c.think) $("summary", c.think).textContent = "💭 Thought process";
+      break;
+    }
+    case "error": {
+      state.cur = null;
+      const m = el("div", "msg error"); m.appendChild(el("div", "bubble", esc(ev.message))); messagesEl.appendChild(m); scrollDown(true); break;
+    }
+    case "done": state.cur = null; break;
+  }
+}
+const brief = (a) => { const v = a?.query ?? a?.name ?? a?.workflow ?? a?.path ?? a?.url ?? a?.class_type ?? a?.folder ?? ""; return typeof v === "string" ? v.slice(0, 70) : ""; };
+
+function addUser(m) {
+  $("#empty")?.remove(); state.cur = null;
+  const w = el("div", "msg user");
+  if (m.attachments?.length) w.appendChild(mediaBlock(m.attachments.map((a) => ({ kind: a.kind, url: a.url, name: a.name }))));
+  if (m.text) w.appendChild(el("div", "bubble", esc(m.text)));
+  messagesEl.appendChild(w); scrollDown(true);
+}
+
+function replayPersisted(msgs) {
+  messagesEl.innerHTML = ""; state.cur = null;
+  if (!msgs.length) { messagesEl.appendChild(emptyState()); return; }
+  for (const m of msgs) {
+    if (m.role === "user") addUser(m);
+    else if (m.role === "assistant") {
+      handleEvent({ type: "assistant_start" });
+      if (m.reasoning) handleEvent({ type: "reasoning", delta: m.reasoning });
+      if (m.text) handleEvent({ type: "text", delta: m.text });
+      (m.tool_calls || []).forEach((c) => handleEvent({ type: "tool_call", ...c }));
+      handleEvent({ type: "assistant_end" });
+    } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, seconds: m.seconds });
+    else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
+  }
+  state.cur = null;
+  messagesEl.querySelectorAll("video").forEach((v) => { v.pause(); });
+  scrollDown(true);
+}
+
+function emptyState() {
+  const e = el("div"); e.id = "empty";
+  e.innerHTML = `<h1>What would you like to create?</h1><p>Describe it in plain words. I'll pick the workflow, settings and models, run it on your ComfyUI, and show you the result.</p>
+    <div class="suggestions"><button data-s="Make a cinematic photo of a lighthouse on a stormy coast at sunset">🖼️ A cinematic lighthouse photo</button>
+    <button data-s="Make a 5 second video of a paper boat sailing down a rainy street">🎬 A short video clip</button>
+    <button data-s="What image and video models do I have installed, and what are they good at?">📦 What can my setup do?</button></div>`;
+  return e;
+}
+messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-s]"); if (b) { $("#input").value = b.dataset.s; send(); } });
+
+// ------------------------------------------------------------------ conversations
+async function refreshList() {
+  state.convs = await api("/conversations");
+  const list = $("#conv-list"); list.innerHTML = "";
+  for (const c of state.convs) {
+    const row = el("div", "conv" + (c.id === state.cid ? " active" : ""));
+    row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Delete">✕</button>`;
+    row.onclick = () => openConv(c.id);
+    row.ondblclick = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) $("#title").textContent = t; } };
+    $(".x", row).onclick = async (e) => { e.stopPropagation(); if (!confirm(`Delete "${c.title}"?`)) return; await api(`/conversations/${c.id}`, { method: "DELETE" }); if (c.id === state.cid) newChat(); else refreshList(); };
+    list.appendChild(row);
+  }
+}
+
+function newChat() {
+  state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
+  messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
+  $("#title").textContent = "ComfyUI For Dummies"; history.replaceState(null, "", location.pathname);
+  refreshList(); $("#input").focus();
+}
+
+async function openConv(id) {
+  state.streamToken++;
+  const c = await api(`/conversations/${id}`);
+  state.cid = id; $("#title").textContent = c.title; history.replaceState(null, "", `#${id}`);
+  replayPersisted(c.messages);
+  setRunning(c.running);
+  if (c.running) streamRun(id, 0);
+  refreshList();
+}
+
+function setRunning(r) {
+  state.running = r;
+  const b = $("#send-btn"); b.classList.toggle("stop", r); b.textContent = r ? "■" : "➤"; b.title = r ? "Stop" : "Send"; b.disabled = false;
+}
+
+async function streamRun(cid, from) {
+  const token = ++state.streamToken;
+  let n = from, finished = false;
+  while (token === state.streamToken && !finished) {
+    try {
+      const r = await fetch(`/dummies/api/conversations/${cid}/stream?from=${n}`);
+      const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
+      while (token === state.streamToken) {
+        const { value, done } = await reader.read(); if (done) break;
+        buf += dec.decode(value, { stream: true });
+        let idx;
+        while ((idx = buf.indexOf("\n\n")) >= 0) {
+          const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
+          const line = chunk.split("\n").find((l) => l.startsWith("data:")); if (!line) continue;
+          const ev = JSON.parse(line.slice(5)); n++;
+          if (token !== state.streamToken) return;
+          handleEvent(ev);
+          if (ev.type === "done") { finished = true; }
+        }
+      }
+    } catch { await new Promise((r) => setTimeout(r, 1200)); }
+  }
+  if (token === state.streamToken) { setRunning(false); refreshList(); }
+}
+
+// ------------------------------------------------------------------ sending
+async function send() {
+  if (state.running) { await api(`/conversations/${state.cid}/cancel`, { method: "POST", body: {} }); return; }
+  const input = $("#input"); const text = input.value.trim();
+  if (state.pending.some((p) => p.uploading)) return;
+  if (!text && !state.pending.length) return;
+  if (!state.settings.endpoints.length) { openSettings(); return; }
+  try {
+    if (!state.cid) {
+      const c = await api("/conversations", { method: "POST", body: {} });
+      state.cid = c.id; history.replaceState(null, "", `#${c.id}`);
+    }
+    const atts = state.pending.map((p) => p.id);
+    input.value = ""; autosize(); state.pending = []; renderPending();
+    await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts } });
+    setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) $("#title").textContent = c.title; }); }, 400);
+  } catch (e) { handleEvent({ type: "error", message: e.message }); }
+}
+
+function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
+$("#input").addEventListener("input", autosize);
+$("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
+$("#send-btn").onclick = send;
+$("#new-chat").onclick = newChat;
+$("#toggle-sidebar").onclick = () => $("#sidebar").classList.toggle("hidden");
+
+// attachments
+async function addFiles(files) {
+  for (const f of files) {
+    const p = { name: f.name, uploading: true, preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : null };
+    state.pending.push(p); renderPending();
+    try {
+      const fd = new FormData(); fd.append("file", f, f.name);
+      const [r] = await api("/uploads", { method: "POST", body: fd });
+      Object.assign(p, r, { uploading: false });
+    } catch (e) { state.pending = state.pending.filter((x) => x !== p); handleEvent({ type: "error", message: "Upload failed: " + e.message }); }
+    renderPending();
+  }
+}
+function renderPending() {
+  const box = $("#attach-preview"); box.innerHTML = "";
+  state.pending.forEach((p) => {
+    const a = el("div", "att" + (p.uploading ? " uploading" : ""));
+    a.innerHTML = (p.preview ? `<img src="${p.preview}">` : p.kind === "video" ? "🎞️" : "📄") + `<span class="name">${esc(p.name)}</span><button class="rm" title="Remove">✕</button>`;
+    $(".rm", a).onclick = () => { state.pending = state.pending.filter((x) => x !== p); renderPending(); };
+    box.appendChild(a);
+  });
+}
+$("#attach-btn").onclick = () => $("#file-input").click();
+$("#file-input").onchange = (e) => { addFiles([...e.target.files]); e.target.value = ""; };
+document.addEventListener("paste", (e) => { const fs = [...(e.clipboardData?.files || [])]; if (fs.length) { e.preventDefault(); addFiles(fs); } });
+["dragenter", "dragover"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); document.body.classList.add("dragging"); }));
+["dragleave", "drop"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); document.body.classList.remove("dragging"); }));
+document.addEventListener("drop", (e) => addFiles([...e.dataTransfer.files]));
+
+// ------------------------------------------------------------------ settings
+let draft = null, epIndex = 0;
+const EFFORTS = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
+
+async function loadSettings() {
+  state.settings = await api("/settings");
+  const sel = $("#endpoint-select"); sel.innerHTML = "";
+  state.settings.endpoints.forEach((e) => sel.appendChild(new Option(`${e.name} · ${e.model || "no model"}`, e.id, false, e.id === state.settings.active_endpoint)));
+  if (!state.settings.endpoints.length) sel.appendChild(new Option("No model configured", ""));
+}
+$("#endpoint-select").onchange = async (e) => {
+  state.settings.active_endpoint = e.target.value; await api("/settings", { method: "PUT", body: state.settings });
+};
+
+function openSettings() {
+  draft = JSON.parse(JSON.stringify(state.settings));
+  if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
+  epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
+  $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-tokens").value = draft.max_output_tokens;
+  $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
+}
+const blankEndpoint = () => ({ id: Math.random().toString(36).slice(2, 12), name: "My model", api_format: "openai_chat", base_url: "", api_key: "", model: "", reasoning_effort: "", supports_images: true, supports_video: false });
+$("#open-settings").onclick = openSettings;
+$("#settings-cancel").onclick = () => $("#settings-dialog").close();
+
+function renderEndpoints() {
+  const tabs = $("#ep-tabs"); tabs.innerHTML = "";
+  draft.endpoints.forEach((e, i) => { const b = el("button", "ep-tab" + (i === epIndex ? " active" : ""), esc(e.name || "Endpoint")); b.type = "button"; b.onclick = () => { epIndex = i; renderEndpoints(); }; tabs.appendChild(b); });
+  const add = el("button", "ep-tab", "＋ Add"); add.type = "button"; add.onclick = () => { draft.endpoints.push(blankEndpoint()); epIndex = draft.endpoints.length - 1; renderEndpoints(); }; tabs.appendChild(add);
+  const e = draft.endpoints[epIndex]; const box = $("#ep-editor"); box.innerHTML = "";
+  const hints = { openai_chat: "e.g. https://api.openai.com/v1  (…/chat/completions is added)", openai_responses: "e.g. https://api.openai.com/v1  (…/responses is added)", anthropic: "e.g. https://api.anthropic.com  (…/v1/messages is added)" };
+  box.innerHTML = `<div class="ep-box">
+    <div class="row"><label class="field">Name <input data-k="name" value="${esc(e.name)}"></label>
+      <label class="field">API type <select data-k="api_format"><option value="openai_chat">OpenAI Chat Completions</option><option value="openai_responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label></div>
+    <label class="field">Base URL <input data-k="base_url" value="${esc(e.base_url)}" placeholder="${hints[e.api_format]}"></label>
+    <label class="field">API key (leave empty if none) <input data-k="api_key" type="password" value="${esc(e.api_key)}" autocomplete="off"></label>
+    <label class="field">Model <div class="models-pick"><input data-k="model" list="model-list" value="${esc(e.model)}"><datalist id="model-list"></datalist><button type="button" class="btn-secondary" id="fetch-models">Fetch list</button></div></label>
+    <div class="row"><label class="field">Reasoning effort (optional) <input data-k="reasoning_effort" list="effort-list" value="${esc(e.reasoning_effort)}"><datalist id="effort-list">${EFFORTS.map((x) => `<option value="${x}">`).join("")}</datalist></label>
+      <div style="flex:1;padding-top:18px"><label class="field check"><input type="checkbox" data-k="supports_images" ${e.supports_images ? "checked" : ""}> Model can see images</label>
+      <label class="field check"><input type="checkbox" data-k="supports_video" ${e.supports_video ? "checked" : ""}> Model accepts native video</label></div></div>
+    ${draft.endpoints.length > 1 ? '<button type="button" class="btn-danger" id="del-ep">Remove this endpoint</button>' : ""}</div>`;
+  $("[data-k=api_format]", box).value = e.api_format;
+  box.querySelectorAll("[data-k]").forEach((inp) => inp.addEventListener("input", () => {
+    e[inp.dataset.k] = inp.type === "checkbox" ? inp.checked : inp.value;
+    if (inp.dataset.k === "api_format") renderEndpoints(); if (inp.dataset.k === "name") $$tab();
+  }));
+  const $$tab = () => { tabs.children[epIndex].textContent = e.name || "Endpoint"; };
+  $("#fetch-models", box).onclick = async () => {
+    const st = $("#settings-status"); st.textContent = "Fetching models…";
+    try {
+      const { models } = await api("/endpoint-models", { method: "POST", body: e });
+      $("#model-list", box).innerHTML = models.map((m) => `<option value="${esc(m.id)}">`).join("");
+      draft._models = models; st.textContent = `${models.length} models found.`;
+      const hit = models.find((m) => m.id === e.model); if (hit) { e.supports_video = hit.video; $("[data-k=supports_video]", box).checked = hit.video; }
+    } catch (err) { st.textContent = "Could not list models: " + err.message; }
+  };
+  const del = $("#del-ep", box); if (del) del.onclick = () => { draft.endpoints.splice(epIndex, 1); epIndex = 0; renderEndpoints(); };
+}
+
+$("#settings-save").onclick = async () => {
+  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.max_output_tokens = +$("#set-tokens").value || 16000;
+  draft.active_endpoint = draft.endpoints[epIndex]?.id; delete draft._models;
+  try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); $("#settings-dialog").close(); }
+  catch (e) { $("#settings-status").textContent = "Save failed: " + e.message; }
+};
+
+// ------------------------------------------------------------------ boot
+(async () => {
+  await loadSettings();
+  await refreshList();
+  const hash = location.hash.slice(1);
+  if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash);
+  if (!state.settings.endpoints.length) openSettings();
+})();
