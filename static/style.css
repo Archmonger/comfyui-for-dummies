@@ -211,3 +211,12 @@ dialog { width: min(860px, 94vw); }
 *::-webkit-scrollbar-thumb { background: #3f3f45; border-radius: 10px; border: 2px solid transparent; background-clip: padding-box; }
 *::-webkit-scrollbar-thumb:hover { background: #5a5a62; border: 2px solid transparent; background-clip: padding-box; }
 *::-webkit-scrollbar-corner { background: transparent; }
+
+/* sidebar nav buttons: flat rows, roomy spacing */
+.side-top { gap: 4px; padding: 8px 10px 12px; }
+.side-top .btn-new { background: transparent; gap: 14px; padding: 10px 12px; border-radius: 10px; font-weight: 400; font-size: 15px; color: var(--fg); text-align: left; transition: background .12s; }
+.side-top .btn-new .ic { width: 20px; height: 20px; stroke-width: 1.6; color: var(--fg-dim); }
+.side-top .btn-new:hover { background: var(--bg-hover); }
+.side-top .btn-new:hover .ic, .side-top .btn-new.active .ic { color: var(--fg); }
+.side-top .btn-lib { margin-top: 0; }
+.side-top .btn-new.active { background: var(--bg-hover); }
