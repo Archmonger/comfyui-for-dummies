@@ -4,7 +4,7 @@ const $ = (s, el = document) => el.querySelector(s);
 const el = (tag, cls, html) => { const e = document.createElement(tag); if (cls) e.className = cls; if (html != null) e.innerHTML = html; return e; };
 const esc = (s) => String(s).replace(/[&<>"]/g, (c) => ({ "&": "&amp;", "<": "&lt;", ">": "&gt;", '"': "&quot;" }[c]));
 const api = async (path, opts = {}) => {
-  const r = await fetch("/dummies/api" + path, { headers: opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}, ...opts,
+  const r = await fetch("/simple/api" + path, { headers: opts.body && !(opts.body instanceof FormData) ? { "Content-Type": "application/json" } : {}, ...opts,
     body: opts.body instanceof FormData ? opts.body : opts.body ? JSON.stringify(opts.body) : undefined });
   const j = await r.json().catch(() => ({}));
   if (!r.ok) throw new Error(j.error || `HTTP ${r.status}`);
@@ -157,14 +157,20 @@ function emptyState() {
 messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-s]"); if (b) { $("#input").value = b.dataset.s; send(); } });
 
 // ------------------------------------------------------------------ conversations
+const ui = { sort: localStorage.getItem("fd.sort") || "recent", running: false };
+const setTitle = (t) => { document.title = t ? `${t} · ComfyUI` : "ComfyUI"; };
 async function refreshList() {
   state.convs = await api("/conversations");
   const list = $("#conv-list"); list.innerHTML = "";
-  for (const c of state.convs) {
+  const q = ($("#search-input").value || "").toLowerCase();
+  let convs = state.convs.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!ui.running || c.running));
+  if (ui.sort === "oldest") convs = [...convs].reverse();
+  else if (ui.sort === "alpha") convs = [...convs].sort((a, b) => a.title.localeCompare(b.title));
+  for (const c of convs) {
     const row = el("div", "conv" + (c.id === state.cid ? " active" : ""));
     row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Delete">✕</button>`;
     row.onclick = () => openConv(c.id);
-    row.ondblclick = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) $("#title").textContent = t; } };
+    row.ondblclick = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) setTitle(t); } };
     $(".x", row).onclick = async (e) => { e.stopPropagation(); if (!confirm(`Delete "${c.title}"?`)) return; await api(`/conversations/${c.id}`, { method: "DELETE" }); if (c.id === state.cid) newChat(); else refreshList(); };
     list.appendChild(row);
   }
@@ -173,14 +179,14 @@ async function refreshList() {
 function newChat() {
   state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
-  $("#title").textContent = "ComfyUI For Dummies"; history.replaceState(null, "", location.pathname);
+  setTitle(""); history.replaceState(null, "", location.pathname);
   refreshList(); $("#input").focus();
 }
 
 async function openConv(id) {
   state.streamToken++;
   const c = await api(`/conversations/${id}`);
-  state.cid = id; $("#title").textContent = c.title; history.replaceState(null, "", `#${id}`);
+  state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
   replayPersisted(c.messages);
   setRunning(c.running);
   if (c.running) streamRun(id, 0);
@@ -197,7 +203,7 @@ async function streamRun(cid, from) {
   let n = from, finished = false;
   while (token === state.streamToken && !finished) {
     try {
-      const r = await fetch(`/dummies/api/conversations/${cid}/stream?from=${n}`);
+      const r = await fetch(`/simple/api/conversations/${cid}/stream?from=${n}`);
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
       while (token === state.streamToken) {
         const { value, done } = await reader.read(); if (done) break;
@@ -232,7 +238,7 @@ async function send() {
     const atts = state.pending.map((p) => p.id);
     input.value = ""; autosize(); state.pending = []; renderPending();
     await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts } });
-    setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) $("#title").textContent = c.title; }); }, 400);
+    setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
   } catch (e) { handleEvent({ type: "error", message: e.message }); }
 }
 
@@ -241,7 +247,19 @@ $("#input").addEventListener("input", autosize);
 $("#input").addEventListener("keydown", (e) => { if (e.key === "Enter" && !e.shiftKey && !e.isComposing) { e.preventDefault(); send(); } });
 $("#send-btn").onclick = send;
 $("#new-chat").onclick = newChat;
-$("#toggle-sidebar").onclick = () => $("#sidebar").classList.toggle("hidden");
+$("#toggle-sidebar").onclick = () => { const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); };
+if (localStorage.getItem("fd.collapsed")) $("#sidebar").classList.add("collapsed");
+$("#search-btn").onclick = () => {
+  $("#sidebar").classList.remove("collapsed"); const i = $("#search-input"); i.hidden = !i.hidden;
+  if (i.hidden) { i.value = ""; refreshList(); } else i.focus();
+};
+$("#search-input").oninput = () => refreshList();
+$("#sort-btn").onclick = (e) => { e.stopPropagation(); $("#sort-menu").hidden = !$("#sort-menu").hidden; };
+document.addEventListener("click", (e) => { if (!e.target.closest("#sort-menu")) $("#sort-menu").hidden = true; });
+$("#sort-menu").onclick = (e) => {
+  const b = e.target.closest("[data-sort]"); if (b) { ui.sort = b.dataset.sort; localStorage.setItem("fd.sort", ui.sort); $("#sort-menu").hidden = true; refreshList(); }
+};
+$("#filter-running").onchange = (e) => { ui.running = e.target.checked; refreshList(); };
 
 // attachments
 async function addFiles(files) {

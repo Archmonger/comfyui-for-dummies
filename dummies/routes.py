@@ -1,4 +1,4 @@
-"""HTTP API + static UI, mounted under /dummies on the ComfyUI server."""
+"""HTTP API + static UI, mounted under /simple on the ComfyUI server."""
 from __future__ import annotations
 
 import json
@@ -35,27 +35,27 @@ def _public_msg(m: dict) -> dict:
 
 
 def register(routes: web.RouteTableDef) -> None:
-    @routes.get("/dummies")
+    @routes.get("/simple")
     async def _redir(request):
-        raise web.HTTPFound("/dummies/")
+        raise web.HTTPFound("/simple/")
 
-    @routes.get("/dummies/")
+    @routes.get("/simple/")
     async def index(request):
         return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
-    routes.static("/dummies/static", str(STATIC), follow_symlinks=True)
+    routes.static("/simple/static", str(STATIC), follow_symlinks=True)
 
     # ------------------------------------------------------------ settings
-    @routes.get("/dummies/api/settings")
+    @routes.get("/simple/api/settings")
     async def get_settings(request):
         return _json(config.public_settings())
 
-    @routes.put("/dummies/api/settings")
+    @routes.put("/simple/api/settings")
     async def put_settings(request):
         saved = config.save_settings(await request.json())
         return _json(config.public_settings(saved))
 
-    @routes.post("/dummies/api/endpoint-models")
+    @routes.post("/simple/api/endpoint-models")
     async def endpoint_models(request):
         body = await request.json()
         ep = config.normalize_endpoint(body)
@@ -69,15 +69,15 @@ def register(routes: web.RouteTableDef) -> None:
             return _json({"error": str(e)}, 502)
 
     # ------------------------------------------------------------ conversations
-    @routes.get("/dummies/api/conversations")
+    @routes.get("/simple/api/conversations")
     async def list_convs(request):
         return _json([{**c, "running": agent.is_running(c["id"])} for c in store.list_conversations()])
 
-    @routes.post("/dummies/api/conversations")
+    @routes.post("/simple/api/conversations")
     async def new_conv(request):
         return _json(store.create_conversation())
 
-    @routes.get("/dummies/api/conversations/{cid}")
+    @routes.get("/simple/api/conversations/{cid}")
     async def get_conv(request):
         cid = request.match_info["cid"]
         c = store.get_conversation(cid)
@@ -90,12 +90,12 @@ def register(routes: web.RouteTableDef) -> None:
             msgs = [m for m in msgs if m["id"] < base]
         return _json({**c, "running": running, "messages": [_public_msg(m) for m in msgs]})
 
-    @routes.patch("/dummies/api/conversations/{cid}")
+    @routes.patch("/simple/api/conversations/{cid}")
     async def patch_conv(request):
         store.rename_conversation(request.match_info["cid"], (await request.json()).get("title", ""))
         return _json({"ok": True})
 
-    @routes.delete("/dummies/api/conversations/{cid}")
+    @routes.delete("/simple/api/conversations/{cid}")
     async def del_conv(request):
         cid = request.match_info["cid"]
         await agent.cancel(cid)
@@ -109,7 +109,7 @@ def register(routes: web.RouteTableDef) -> None:
                                      content_type="application/json")
         return ep
 
-    @routes.post("/dummies/api/conversations/{cid}/messages")
+    @routes.post("/simple/api/conversations/{cid}/messages")
     async def send(request):
         cid = request.match_info["cid"]
         if not store.get_conversation(cid):
@@ -123,7 +123,7 @@ def register(routes: web.RouteTableDef) -> None:
         await agent.start_turn(cid, text, body.get("attachments") or [], _endpoint(body))
         return _json({"ok": True}, 202)
 
-    @routes.post("/dummies/api/conversations/{cid}/regenerate")
+    @routes.post("/simple/api/conversations/{cid}/regenerate")
     async def regen(request):
         cid = request.match_info["cid"]
         if agent.is_running(cid):
@@ -134,11 +134,11 @@ def register(routes: web.RouteTableDef) -> None:
             return _json({"error": str(e)}, 400)
         return _json({"ok": True}, 202)
 
-    @routes.post("/dummies/api/conversations/{cid}/cancel")
+    @routes.post("/simple/api/conversations/{cid}/cancel")
     async def cancel(request):
         return _json({"cancelled": await agent.cancel(request.match_info["cid"])})
 
-    @routes.get("/dummies/api/conversations/{cid}/stream")
+    @routes.get("/simple/api/conversations/{cid}/stream")
     async def stream(request):
         cid = request.match_info["cid"]
         rs = agent.RUNS.get(cid)
@@ -171,7 +171,7 @@ def register(routes: web.RouteTableDef) -> None:
         return resp
 
     # ------------------------------------------------------------ uploads / media
-    @routes.post("/dummies/api/uploads")
+    @routes.post("/simple/api/uploads")
     async def upload(request):
         reader = await request.multipart()
         out = []
@@ -184,7 +184,7 @@ def register(routes: web.RouteTableDef) -> None:
                         "url": tools.media_url("att:" + a["id"])})
         return _json(out)
 
-    @routes.get("/dummies/api/media")
+    @routes.get("/simple/api/media")
     async def media(request):
         p = tools.resolve_ref(request.query.get("ref", ""))
         if not p or not p.exists() or not tools.is_servable(p):

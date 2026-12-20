@@ -1,7 +1,7 @@
 // ComfyUI editor extension: bright "For Dummies" button + first-visit chooser modal.
 import { app } from "../../scripts/app.js";
 
-const CHAT_URL = "/dummies/";
+const CHAT_URL = "/simple/";
 const KEY = "ComfyUI.ForDummies.choice"; // "dummies" | "legacy" (remembered choice); absent = ask
 
 const params = new URLSearchParams(location.search);

@@ -72,7 +72,7 @@ def clip(s: str, n: int = MAX_TEXT) -> str:
 
 # ---------------------------------------------------------------- path / ref helpers
 def media_url(ref: str) -> str:
-    return "/dummies/api/media?ref=" + urllib.parse.quote(ref, safe="")
+    return "/simple/api/media?ref=" + urllib.parse.quote(ref, safe="")
 
 
 def output_ref(f: dict[str, Any]) -> str:

@@ -6,7 +6,7 @@ BASE = sys.argv[1].rstrip("/"); PROMPT = sys.argv[2]; FILES = sys.argv[3:]
 LLM = "http://specter-nebula:8104/v1"
 
 def call(method, path, body=None, raw=None, headers=None):
-    req = urllib.request.Request(BASE + "/dummies/api" + path, method=method,
+    req = urllib.request.Request(BASE + "/simple/api" + path, method=method,
         data=raw if raw is not None else (json.dumps(body).encode() if body is not None else None),
         headers=headers or ({"Content-Type": "application/json"} if body is not None else {}))
     with urllib.request.urlopen(req, timeout=60) as r:
@@ -25,7 +25,7 @@ for f in FILES:
     atts += [a["id"] for a in call("POST", "/uploads", raw=body, headers={"Content-Type": f"multipart/form-data; boundary={b}"})]
 call("POST", f"/conversations/{conv['id']}/messages", {"text": PROMPT, "attachments": atts})
 print("conversation", conv["id"])
-with urllib.request.urlopen(BASE + f"/dummies/api/conversations/{conv['id']}/stream?from=0", timeout=3600) as r:
+with urllib.request.urlopen(BASE + f"/simple/api/conversations/{conv['id']}/stream?from=0", timeout=3600) as r:
     text = ""
     for line in r:
         if not line.startswith(b"data:"): continue

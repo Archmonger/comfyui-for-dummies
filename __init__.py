@@ -12,7 +12,7 @@ try:
     from .dummies import routes as _routes
 
     _routes.register(PromptServer.instance.routes)
-    print("[ComfyUI-For-Dummies] chat UI available at /dummies/")
+    print("[ComfyUI-For-Dummies] chat UI available at /simple/")
 except ImportError:
     # Imported outside ComfyUI (e.g. by tests): nothing to register.
     pass
