@@ -21,7 +21,7 @@ function scrollDown(force) {
 }
 
 function mediaNode(m) {
-  if (m.kind === "image") { const i = el("img"); i.src = m.url; i.loading = "lazy"; i.alt = m.name || ""; i.onclick = () => openLightbox(m.url); return i; }
+  if (m.kind === "image") { const i = el("img"); i.src = m.url; i.loading = "lazy"; i.alt = m.name || ""; i.onclick = () => openLightbox(m.url, i); return i; }
   if (m.kind === "video") { const v = el("video"); v.src = m.url; v.controls = true; v.loop = true; v.preload = "metadata"; return v; }
   if (m.kind === "audio") { const a = el("audio"); a.src = m.url; a.controls = true; return a; }
   const a = el("a", "filechip", `📄 ${esc(m.name || "file")}`); a.href = m.url; a.target = "_blank"; return a;
@@ -31,9 +31,35 @@ function mediaBlock(items) {
   items.forEach((m) => d.appendChild(mediaNode(m)));
   return d;
 }
-function openLightbox(url) {
-  const lb = $("#lightbox"); lb.innerHTML = ""; const i = el("img"); i.src = url; lb.appendChild(i); lb.hidden = false;
-  lb.classList.remove("zoomed"); let last = 0, timer = null;
+const REDUCED = matchMedia("(prefers-reduced-motion: reduce)");
+// FLIP: transform that maps the lightbox image's final box onto the source thumbnail's box.
+function flipFrom(img, src) {
+  const a = src.getBoundingClientRect(), b = img.getBoundingClientRect();
+  if (!a.width || !b.width) return null;
+  return `translate(${a.left - b.left}px, ${a.top - b.top}px) scale(${a.width / b.width}, ${a.height / b.height})`;
+}
+function closeLightbox(lb, src) {
+  const img = lb.querySelector("img"); lb.classList.remove("zoomed");
+  const done = () => { lb.hidden = true; lb.style.backgroundColor = ""; if (src) src.style.visibility = ""; };
+  const visible = src && src.isConnected && src.getBoundingClientRect().width && !REDUCED.matches;
+  const t = visible && img && flipFrom(img, src);
+  lb.animate([{ backgroundColor: "rgba(0,0,0,.8)" }, { backgroundColor: "rgba(0,0,0,0)" }], { duration: 220, easing: "ease", fill: "forwards" });
+  if (t) img.animate([{ transform: "none", borderRadius: "0px" }, { transform: t, borderRadius: "12px" }], { duration: 260, easing: "cubic-bezier(.2,.8,.2,1)", fill: "forwards" }).onfinish = done;
+  else if (img) img.animate([{ opacity: 1 }, { opacity: 0 }], { duration: 180, fill: "forwards" }).onfinish = done;
+  else done();
+}
+function openLightbox(url, src) {
+  const lb = $("#lightbox"); lb.getAnimations().forEach((x) => x.cancel()); lb.innerHTML = ""; const i = el("img"); i.src = url; lb.appendChild(i); lb.hidden = false;
+  lb.classList.remove("zoomed");
+  const play = () => {
+    if (REDUCED.matches) return;
+    lb.animate([{ backgroundColor: "rgba(0,0,0,0)" }, { backgroundColor: "rgba(0,0,0,.8)" }], { duration: 220, easing: "ease" });
+    const t = src && flipFrom(i, src);
+    if (t) { i.animate([{ transform: t, borderRadius: "12px" }, { transform: "none", borderRadius: "0px" }], { duration: 280, easing: "cubic-bezier(.2,.8,.2,1)" }); src.style.visibility = "hidden"; }
+    else i.animate([{ opacity: 0, transform: "scale(.96)" }, { opacity: 1, transform: "none" }], { duration: 200 });
+  };
+  if (i.complete) play(); else i.onload = play;
+  let last = 0, timer = null;
   lb.onclick = (e) => {
     const now = Date.now();
     if (now - last < 300) {  // double tap/click: toggle zoom around the tapped point
@@ -44,7 +70,7 @@ function openLightbox(url) {
       return;
     }
     last = now;
-    timer = setTimeout(() => { if (!lb.classList.contains("zoomed")) lb.hidden = true; }, 300);
+    timer = setTimeout(() => { if (!lb.classList.contains("zoomed")) closeLightbox(lb, src); }, 300);
   };
 }
 
