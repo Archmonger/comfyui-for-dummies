@@ -19,6 +19,7 @@ SYSTEM = (
     "Look for compact, dense, durable lessons learned that would help FUTURE image/video generation projects "
     "(what worked or failed, good models/settings/workflows, pitfalls) and for the user's stated preferences. "
     "You are shown all existing memories: never duplicate one; use edit_memory to refine or remove_memory to drop a wrong/obsolete one. "
+    "Keep the memory list lean: whenever you deem it necessary (overlapping, redundant, outdated, too long or low-value entries), prune with remove_memory or merge related memories into one dense entry with edit_memory plus remove_memory. "
     "Each memory must be one or two self-contained sentences. Skip secrets, one-off details and anything trivial. "
     "If there is nothing worth remembering, make no tool calls and reply 'nothing'."
 )
