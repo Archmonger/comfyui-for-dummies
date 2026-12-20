@@ -38,7 +38,7 @@ async def _part_for(ref: dict[str, Any], ep: dict[str, Any]) -> list[dict[str, A
         if kind == "image":
             if ep.get("supports_images") is False:
                 return [{"type": "text", "text": f"[image {Path(path).name} omitted: model has no vision]"}]
-            mime, b64 = media.image_to_b64(path)
+            mime, b64 = await asyncio.to_thread(media.image_to_b64, path)  # keep the event loop free
             parts: list[dict[str, Any]] = []
             if ref.get("label"):
                 parts.append({"type": "text", "text": f"[{ref['label']}]"})

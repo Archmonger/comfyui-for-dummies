@@ -115,7 +115,7 @@ async def video_for_native(path: str | Path) -> tuple[str, str]:
     p = Path(path)
     if p.stat().st_size <= NATIVE_VIDEO_MAX_BYTES and p.suffix.lower() in (".mp4", ".webm", ".mov"):
         mime = mimetypes.guess_type(p.name)[0] or "video/mp4"
-        return mime, base64.b64encode(p.read_bytes()).decode()
+        return mime, await asyncio.to_thread(lambda: base64.b64encode(p.read_bytes()).decode())
     if not shutil.which("ffmpeg"):
         raise RuntimeError("video too large for native input and ffmpeg is unavailable")
     with tempfile.TemporaryDirectory(prefix="dummies_vid_") as tmp:
