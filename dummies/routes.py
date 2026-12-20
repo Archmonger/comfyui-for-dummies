@@ -92,7 +92,12 @@ def register(routes: web.RouteTableDef) -> None:
 
     @routes.patch("/simple/api/conversations/{cid}")
     async def patch_conv(request):
-        store.rename_conversation(request.match_info["cid"], (await request.json()).get("title", ""))
+        body = await request.json()
+        cid = request.match_info["cid"]
+        if "archived" in body:
+            store.set_archived(cid, bool(body["archived"]))
+        if "title" in body:
+            store.rename_conversation(cid, body.get("title", ""))
         return _json({"ok": True})
 
     @routes.post("/simple/api/conversations/{cid}/auto-rename")

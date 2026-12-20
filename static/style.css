@@ -375,3 +375,6 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
 #lightbox.zoomed img { max-width: none; max-height: none; width: 250vw; height: auto; display: block; }
 
 #lightbox img { transform-origin: 0 0; }
+
+.conv.archived .name { color: #8a8a8a; }
+.conv.archived.active .name { color: #a0a0a0; }

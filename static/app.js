@@ -269,17 +269,17 @@ function emptyState() {
 messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-s]"); if (b) { $("#input").value = b.dataset.s; send(); } });
 
 // ------------------------------------------------------------------ conversations
-const ui = { sort: localStorage.getItem("fd.sort") || "recent", running: false };
+const ui = { sort: localStorage.getItem("fd.sort") || "recent", running: false, archived: localStorage.getItem("fd.archived") === "1" };
 const setTitle = (t) => { document.title = t ? `${t} · ComfyUI` : "ComfyUI"; const m = document.querySelector("#m-title"); if (m) m.textContent = t || "ComfyUI"; };
 async function refreshList() {
   state.convs = await api("/conversations");
   const list = $("#conv-list"); list.innerHTML = "";
   const q = ($("#search-input").value || "").toLowerCase();
-  let convs = state.convs.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!ui.running || c.running));
+  let convs = state.convs.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!ui.running || c.running) && (ui.archived || !c.archived || c.id === state.cid));
   if (ui.sort === "oldest") convs = [...convs].reverse();
   else if (ui.sort === "alpha") convs = [...convs].sort((a, b) => a.title.localeCompare(b.title));
   for (const c of convs) {
-    const row = el("div", "conv" + (c.id === state.cid ? " active" : ""));
+    const row = el("div", "conv" + (c.id === state.cid ? " active" : "") + (c.archived ? " archived" : ""));
     row.title = c.title;
     row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
     row.onclick = () => openConv(c.id);
@@ -288,7 +288,8 @@ async function refreshList() {
     row.ondblclick = rename;
     $(".x", row).onclick = (e) => {
       e.stopPropagation(); document.querySelectorAll(".conv-menu").forEach((m) => m.remove());
-      const m = el("div", "conv-menu"); m.innerHTML = '<button class="ren">Rename</button><button class="auto">Auto rename</button><button class="del">Delete</button>';
+      const m = el("div", "conv-menu"); m.innerHTML = '<button class="ren">Rename</button><button class="auto">Auto rename</button><button class="arch">' + (c.archived ? "Unarchive" : "Archive") + '</button><button class="del">Delete</button>';
+      $(".arch", m).onclick = async () => { m.remove(); await api(`/conversations/${c.id}`, { method: "PATCH", body: { archived: !c.archived } }); refreshList(); };
       const r = e.currentTarget.getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = r.bottom + 4 + "px";
       $(".ren", m).onclick = () => { m.remove(); rename(); };
       $(".auto", m).onclick = async () => {
@@ -411,6 +412,8 @@ document.addEventListener("click", (e) => { if (!e.target.closest("#sort-menu"))
 $("#sort-menu").onclick = (e) => {
   const b = e.target.closest("[data-sort]"); if (b) { ui.sort = b.dataset.sort; localStorage.setItem("fd.sort", ui.sort); $("#sort-menu").hidden = true; refreshList(); }
 };
+$("#filter-archived").checked = ui.archived;
+$("#filter-archived").onchange = (e) => { ui.archived = e.target.checked; localStorage.setItem("fd.archived", ui.archived ? "1" : "0"); refreshList(); };
 $("#filter-running").onchange = (e) => { ui.running = e.target.checked; refreshList(); };
 
 // attachments
