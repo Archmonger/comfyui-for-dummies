@@ -24,6 +24,10 @@ def _public_msg(m: dict) -> dict:
         for ref in m.get("attach") or []:
             if ref["kind"] == "image":
                 shown.append({"kind": "image", "url": tools.media_url(ref["path"]), "name": Path(ref["path"]).name})
+        # messages saved before the /dummies -> /simple move still carry the old media URL prefix
+        for it in shown + list(m.get("present") or []):
+            if isinstance(it.get("url"), str) and it["url"].startswith("/dummies/"):
+                it["url"] = "/simple/" + it["url"][len("/dummies/"):]
         m["display"] = shown
         m.pop("attach", None)
     if m["role"] == "user":
