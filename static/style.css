@@ -296,3 +296,8 @@ details.think > summary { display: flex; align-items: center; gap: 8px; padding:
 details.think > summary::before { content: none; }
 details.think > summary:hover { background: var(--bg-hover); color: var(--fg); }
 details.think .body { margin: 4px 0 6px 28px; padding: 8px 10px; border-left: 2px solid var(--border); }
+
+details.think .tlabel { color: inherit; }
+details.think .tsnip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
+details.think .tsnip:not(:empty)::before { content: "·"; margin-right: 8px; }
+details.think[open] .tsnip { display: none; }
