@@ -115,11 +115,17 @@ function handleEvent(ev) {
       const m = el("div", "msg error"); m.appendChild(el("div", "bubble", esc(ev.message))); messagesEl.appendChild(m); scrollDown(true); break;
     }
     case "status": { $("#status-note")?.remove(); if (ev.text) { const n = el("div", "compact-note", esc(ev.text)); n.id = "status-note"; messagesEl.appendChild(n); scrollDown(true); } break; }
+    case "compaction": addCompaction(ev.text); break;
     case "done": $("#status-note")?.remove(); state.cur = null; break;
   }
 }
 const brief = (a) => { const v = a?.query ?? a?.name ?? a?.workflow ?? a?.path ?? a?.url ?? a?.class_type ?? a?.folder ?? ""; return typeof v === "string" ? v.slice(0, 70) : ""; };
 
+function addCompaction(text) {
+  const d = el("div", "compaction", '<span class="line"></span><button type="button" title="Show the summary">Compacted</button><span class="line"></span>');
+  $("button", d).onclick = () => { $("#compact-text").textContent = text || ""; $("#compact-dialog").showModal(); };
+  messagesEl.appendChild(d); scrollDown(true);
+}
 function addUser(m) {
   $("#empty")?.remove(); state.cur = null;
   const w = el("div", "msg user");
@@ -140,7 +146,7 @@ function replayPersisted(msgs) {
       (m.tool_calls || []).forEach((c) => handleEvent({ type: "tool_call", ...c }));
       handleEvent({ type: "assistant_end" });
     } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, seconds: m.seconds });
-    else if (m.role === "summary") messagesEl.appendChild(el("div", "compact-note", "Earlier messages were summarized to save context"));
+    else if (m.role === "summary") addCompaction(m.text);
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
   state.cur = null;
@@ -334,7 +340,7 @@ function openSettings() {
   draft = JSON.parse(JSON.stringify(state.settings));
   if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
   epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
-  $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80;
+  $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
   $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
   $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
   $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-exp-think").checked = !!draft.expand_reasoning;
@@ -394,7 +400,7 @@ function renderEndpoints() {
 }
 
 $("#settings-save").onclick = async () => {
-  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
+  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
   draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
   draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
   draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.expand_reasoning = $("#set-exp-think").checked;

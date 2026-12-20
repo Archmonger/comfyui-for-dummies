@@ -98,7 +98,7 @@ def _split_summary(history: list[dict[str, Any]]) -> tuple[dict[str, Any] | None
     return last, [m for m in history if m["role"] != "summary" and m["id"] > upto]
 
 
-async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[str, Any]], threshold: float) -> list[dict[str, Any]]:
+async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[str, Any]], threshold: float, keep: int = 15) -> list[dict[str, Any]]:
     """Summarize older messages once the context passes `threshold` of the model's window."""
     ctx = int(ep.get("context_window") or 0)
     summary, live = _split_summary(history)
@@ -112,11 +112,13 @@ async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[s
         used = len((summary or {}).get("text", "")) // 3 + sum(_est_tokens(m) for m in live)
     if used < ctx * threshold:
         return history
-    users = [m for m in live if m["role"] == "user"]
-    if len(users) < 2:
-        return history  # the whole context is one turn; nothing older to fold away
-    upto = users[-1]["id"] - 1
-    old = [m for m in live if m["id"] <= upto]
+    cut = len(live) - keep  # index of first retained message
+    while cut > 0 and live[cut]["role"] == "tool":
+        cut -= 1  # never separate a tool result from its call
+    if cut < 2:
+        return history  # too little older history to fold away
+    upto = live[cut]["id"] - 1
+    old = live[:cut]
     lines = []
     if summary:
         lines.append("[Earlier summary]\n" + summary["text"])
@@ -147,6 +149,7 @@ async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[s
         return history
     mid = store.add_message(rs.conv_id, "summary", {"text": text, "upto": upto})
     await rs.emit({"type": "status", "text": ""})
+    await rs.emit({"type": "compaction", "text": text})
     return store.get_messages(rs.conv_id)
 
 
@@ -269,12 +272,13 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     settings = load_settings()
     max_rounds = int(settings.get("max_tool_rounds") or 40)
     max_tokens = ep.get("max_output_tokens") or None
+    keep = max(2, int(settings.get("compact_keep") or 15))
     threshold = min(95, max(30, int(settings.get("compact_threshold") or 80))) / 100
     text = reasoning = ""
     calls: list[dict[str, Any]] = []
     try:
         for rnd in range(max_rounds):
-            history = await maybe_compact(rs, ep, store.get_messages(cid), threshold)
+            history = await maybe_compact(rs, ep, store.get_messages(cid), threshold, keep)
             msgs = await prepare(history, ep)
             text = reasoning = ""
             calls = []
