@@ -269,6 +269,7 @@ function emptyState() {
 messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-s]"); if (b) { $("#input").value = b.dataset.s; send(); } });
 
 // ------------------------------------------------------------------ conversations
+if ("serviceWorker" in navigator) navigator.serviceWorker.register("/simple/sw.js", { scope: "/simple/" }).catch(() => {});
 const ui = { sort: localStorage.getItem("fd.sort") || "recent", running: false, archived: localStorage.getItem("fd.archived") === "1" };
 const setTitle = (t) => { document.title = t ? `${t} · ComfyUI` : "ComfyUI"; const m = document.querySelector("#m-title"); if (m) m.textContent = t || "ComfyUI"; };
 async function refreshList() {
@@ -278,17 +279,21 @@ async function refreshList() {
   let convs = state.convs.filter((c) => (!q || c.title.toLowerCase().includes(q)) && (!ui.running || c.running) && (ui.archived || !c.archived));
   if (ui.sort === "oldest") convs = [...convs].reverse();
   else if (ui.sort === "alpha") convs = [...convs].sort((a, b) => a.title.localeCompare(b.title));
-  for (const c of convs) {
+  convs = [...convs.filter((c) => c.pinned), ...convs.filter((c) => !c.pinned)];
+  const nPinned = convs.filter((c) => c.pinned).length;
+  for (const [i, c] of convs.entries()) {
+    if (nPinned && i === nPinned) list.appendChild(el("div", "pin-sep"));
     const row = el("div", "conv" + (c.id === state.cid ? " active" : "") + (c.archived ? " archived" : ""));
     row.title = c.title;
-    row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
+    row.innerHTML = `<span class="name">${c.pinned ? '<span class="pinned-ic">📌</span>' : ""}${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
     row.onclick = () => openConv(c.id);
     const rename = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) setTitle(t); } };
     const del = async () => { if (!confirm(`Delete "${c.title}"?`)) return; await api(`/conversations/${c.id}`, { method: "DELETE" }); if (c.id === state.cid) newChat(); else refreshList(); };
     row.ondblclick = rename;
     $(".x", row).onclick = (e) => {
       e.stopPropagation(); document.querySelectorAll(".conv-menu").forEach((m) => m.remove());
-      const m = el("div", "conv-menu"); m.innerHTML = '<div class="split"><button class="ren">Rename</button><button class="auto" title="Auto rename with AI" aria-label="Auto rename with AI">✨</button></div><button class="arch">' + (c.archived ? "Unarchive" : "Archive") + '</button><button class="del">Delete</button>';
+      const m = el("div", "conv-menu"); m.innerHTML = '<div class="split"><button class="ren">Rename</button><button class="auto" title="Auto rename with AI" aria-label="Auto rename with AI">✨</button></div><button class="pin">' + (c.pinned ? "Unpin" : "Pin") + '</button><button class="arch">' + (c.archived ? "Unarchive" : "Archive") + '</button><button class="del">Delete</button>';
+      $(".pin", m).onclick = async () => { m.remove(); await api(`/conversations/${c.id}`, { method: "PATCH", body: { pinned: !c.pinned } }); refreshList(); };
       $(".arch", m).onclick = async () => { m.remove(); await api(`/conversations/${c.id}`, { method: "PATCH", body: { archived: !c.archived } }); refreshList(); };
       const r = e.currentTarget.getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = r.bottom + 4 + "px";
       $(".ren", m).onclick = () => { m.remove(); rename(); };

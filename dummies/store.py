@@ -69,6 +69,8 @@ def _db() -> sqlite3.Connection:
             )
             if "archived" not in {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}:
                 conn.execute("ALTER TABLE conversations ADD COLUMN archived INTEGER NOT NULL DEFAULT 0")
+            if "pinned" not in {r[1] for r in conn.execute("PRAGMA table_info(conversations)")}:
+                conn.execute("ALTER TABLE conversations ADD COLUMN pinned INTEGER NOT NULL DEFAULT 0")
             conn.commit()
             _inited.add(path)
     return conn
@@ -95,6 +97,12 @@ def get_conversation(cid: str) -> dict[str, Any] | None:
 def list_conversations() -> list[dict[str, Any]]:
     rows = _db().execute("SELECT * FROM conversations ORDER BY updated DESC").fetchall()
     return [dict(r) for r in rows]
+
+
+def set_pinned(cid: str, pinned: bool) -> None:
+    db = _db()
+    db.execute("UPDATE conversations SET pinned=? WHERE id=?", (1 if pinned else 0, cid))
+    db.commit()
 
 
 def set_archived(cid: str, archived: bool) -> None:

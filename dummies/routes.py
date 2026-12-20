@@ -43,6 +43,10 @@ def register(routes: web.RouteTableDef) -> None:
     async def index(request):
         return web.FileResponse(STATIC / "index.html", headers={"Cache-Control": "no-cache"})
 
+    @routes.get("/simple/sw.js")
+    async def sw(request):
+        return web.FileResponse(STATIC / "sw.js", headers={"Cache-Control": "no-cache", "Content-Type": "text/javascript"})
+
     routes.static("/simple/static", str(STATIC), follow_symlinks=True)
 
     # ------------------------------------------------------------ settings
@@ -94,6 +98,8 @@ def register(routes: web.RouteTableDef) -> None:
     async def patch_conv(request):
         body = await request.json()
         cid = request.match_info["cid"]
+        if "pinned" in body:
+            store.set_pinned(cid, bool(body["pinned"]))
         if "archived" in body:
             store.set_archived(cid, bool(body["archived"]))
         if "title" in body:
