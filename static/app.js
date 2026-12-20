@@ -493,8 +493,9 @@ function enhanceCombo(inp, getOptions) {
 let draft = null, epIndex = 0;
 const EFFORTS = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
 
+const applyWide = () => document.body.classList.toggle("wide-chat", !!state.settings?.wide_chat);
 async function loadSettings() {
-  state.settings = await api("/settings");
+  state.settings = await api("/settings"); applyWide();
   const sel = $("#endpoint-select"); sel.innerHTML = "";
   state.settings.endpoints.forEach((e) => sel.appendChild(new Option(e.name || e.model || "Unnamed", e.id, false, e.id === state.settings.active_endpoint)));
   if (!state.settings.endpoints.length) sel.appendChild(new Option("No model configured", ""));
@@ -509,7 +510,7 @@ function openSettings() {
   if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
   epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
   $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
-  $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
+  $("#set-wide").checked = !!draft.wide_chat; $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
   $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
   loadMemories(); $("#set-rev-on").checked = !!draft.auto_review_memories; $("#set-rev-timeout").value = draft.memory_review_timeout || 120;
   $("#set-rev-ep").innerHTML = `<option value="">Follows conversation (last model used)</option>` + (draft.endpoints || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name || e.model)}</option>`).join("");
@@ -575,7 +576,7 @@ function renderEndpoints() {
 
 $("#settings-save").onclick = async () => {
   draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 100; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
-  draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
+  draft.wide_chat = $("#set-wide").checked; draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
   draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
   draft.auto_review_memories = $("#set-rev-on").checked; draft.memory_reviewer_endpoint = $("#set-rev-ep").value; draft.memory_review_timeout = Math.max(10, +$("#set-rev-timeout").value || 120); draft.memories_enabled = $("#set-mem-on").checked; draft.allow_hf_downloads = $("#set-hf-allow").checked; draft.allow_delete_workflows = $("#set-del-wf").checked; draft.allow_delete_models = $("#set-del-model").checked; draft.allow_web_search = $("#set-web-allow").checked; draft.allow_url_downloads = $("#set-url-allow").checked; draft.hf_token = $("#set-hf-token").value.trim(); draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.embed_in_tools = $("#set-embed").checked; draft.expand_reasoning = $("#set-exp-think").checked;
   draft.gallery_page_size = Math.min(500, Math.max(5, +$("#set-gal").value || 30));

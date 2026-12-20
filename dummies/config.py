@@ -37,6 +37,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "send_on_enter": True,
     "expand_tool_calls": False,
     "expand_reasoning": False,
+    "wide_chat": False,
 }
 
 _lock = threading.Lock()
