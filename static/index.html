@@ -50,7 +50,7 @@
           </div>
         </div>
       </section>
-      <section id="gallery" hidden><header><h2 id="gal-h"></h2></header><div id="gal-grid"></div></section>
+      <section id="gallery" hidden><header><h2 id="gal-h"></h2></header><div id="gal-grid"></div><nav id="gal-pager" hidden></nav></section>
       <footer id="composer-wrap">
         <div id="attach-preview"></div>
         <div id="composer">
@@ -85,7 +85,7 @@
               <textarea id="set-extra" rows="4" placeholder="e.g. I prefer photorealistic styles. Keep videos under 5 seconds."></textarea></label>
             <div class="row">
               <label class="field">Max tool rounds per message <input id="set-rounds" type="number" min="1" max="200"></label>
-              <label class="field">Max output tokens <input id="set-tokens" type="number" min="512" step="512"></label>
+              <label class="field">Auto-compact at (% of context window) <input id="set-compact" type="number" min="30" max="95"></label>
             </div>
           </section>
           <section data-sec="auto" hidden>
@@ -102,7 +102,7 @@
             <label class="field check"><input type="checkbox" id="set-exp-think"> <span>Expand the assistant's thinking by default</span></label>
           </section>
           <section data-sec="library" hidden>
-            <label class="field">Max items shown per library view <input id="set-gal" type="number" min="10" max="5000" step="10"></label>
+            <label class="field">Max items shown per library page <input id="set-gal" type="number" min="5" max="500" step="5"></label>
           </section>
         </div>
       </div>

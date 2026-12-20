@@ -114,7 +114,8 @@ function handleEvent(ev) {
       state.cur = null;
       const m = el("div", "msg error"); m.appendChild(el("div", "bubble", esc(ev.message))); messagesEl.appendChild(m); scrollDown(true); break;
     }
-    case "done": state.cur = null; break;
+    case "status": { $("#status-note")?.remove(); if (ev.text) { const n = el("div", "compact-note", esc(ev.text)); n.id = "status-note"; messagesEl.appendChild(n); scrollDown(true); } break; }
+    case "done": $("#status-note")?.remove(); state.cur = null; break;
   }
 }
 const brief = (a) => { const v = a?.query ?? a?.name ?? a?.workflow ?? a?.path ?? a?.url ?? a?.class_type ?? a?.folder ?? ""; return typeof v === "string" ? v.slice(0, 70) : ""; };
@@ -139,6 +140,7 @@ function replayPersisted(msgs) {
       (m.tool_calls || []).forEach((c) => handleEvent({ type: "tool_call", ...c }));
       handleEvent({ type: "assistant_end" });
     } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, seconds: m.seconds });
+    else if (m.role === "summary") messagesEl.appendChild(el("div", "compact-note", "Earlier messages were summarized to save context"));
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
   state.cur = null;
@@ -332,11 +334,11 @@ function openSettings() {
   draft = JSON.parse(JSON.stringify(state.settings));
   if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
   epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
-  $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-tokens").value = draft.max_output_tokens;
+  $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80;
   $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
   $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
   $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-exp-think").checked = !!draft.expand_reasoning;
-  $("#set-gal").value = draft.gallery_limit ?? 300; showSection("models");
+  $("#set-gal").value = draft.gallery_page_size ?? 30; showSection("models");
   $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
 }
 function showSection(name) {
@@ -344,7 +346,7 @@ function showSection(name) {
   document.querySelectorAll("#set-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sec === name));
 }
 document.querySelectorAll("#set-nav button").forEach((b) => (b.onclick = () => showSection(b.dataset.sec)));
-const blankEndpoint = () => ({ id: Math.random().toString(36).slice(2, 12), name: "My model", api_format: "openai_chat", base_url: "", api_key: "", model: "", reasoning_effort: "", supports_images: true, supports_video: false });
+const blankEndpoint = () => ({ id: Math.random().toString(36).slice(2, 12), name: "My model", api_format: "openai_chat", base_url: "", api_key: "", model: "", reasoning_effort: "", supports_images: true, supports_video: false, context_window: 128000, max_output_tokens: null });
 $("#open-settings").onclick = openSettings;
 $("#settings-cancel").onclick = () => $("#settings-dialog").close();
 
@@ -360,15 +362,24 @@ function renderEndpoints() {
     <label class="field">Base URL <input data-k="base_url" value="${esc(e.base_url)}" placeholder="${hints[e.api_format]}"></label>
     <label class="field">API key (leave empty if none) <input data-k="api_key" type="password" value="${esc(e.api_key)}" autocomplete="off"></label>
     <label class="field">Model <div class="models-pick"><input data-k="model" list="model-list" value="${esc(e.model)}"><datalist id="model-list"></datalist><button type="button" class="btn-secondary" id="fetch-models">Fetch list</button></div></label>
+    <div class="row"><label class="field">Context window (tokens, required) <input data-k="context_window" type="number" min="1024" step="1024" value="${e.context_window || ""}"></label>
+      <label class="field">Max output tokens (blank = model default) <input data-k="max_output_tokens" type="number" min="1" step="256" value="${e.max_output_tokens || ""}" placeholder="unset"></label></div>
     <div class="row"><label class="field">Reasoning effort (optional) <input data-k="reasoning_effort" list="effort-list" value="${esc(e.reasoning_effort)}"><datalist id="effort-list">${EFFORTS.map((x) => `<option value="${x}">`).join("")}</datalist></label>
       <div style="flex:1;padding-top:18px"><label class="field check"><input type="checkbox" data-k="supports_images" ${e.supports_images ? "checked" : ""}> Model can see images</label>
       <label class="field check"><input type="checkbox" data-k="supports_video" ${e.supports_video ? "checked" : ""}> Model accepts native video</label></div></div>
     ${draft.endpoints.length > 1 ? '<button type="button" class="btn-danger" id="del-ep">Remove this endpoint</button>' : ""}</div>`;
   $("[data-k=api_format]", box).value = e.api_format;
   box.querySelectorAll("[data-k]").forEach((inp) => inp.addEventListener("input", () => {
-    e[inp.dataset.k] = inp.type === "checkbox" ? inp.checked : inp.value;
+    e[inp.dataset.k] = inp.type === "checkbox" ? inp.checked : inp.type === "number" ? (inp.value ? +inp.value : null) : inp.value;
+    if (inp.dataset.k === "model") applyModelInfo(e, box);
     if (inp.dataset.k === "api_format") renderEndpoints(); if (inp.dataset.k === "name") $$tab();
   }));
+  const applyModelInfo = (e, box) => {
+    const hit = (draft._models || []).find((m) => m.id === e.model); if (!hit) return;
+    if (hit.context) { e.context_window = hit.context; $("[data-k=context_window]", box).value = hit.context; }
+    e.max_output_tokens = hit.max_output || null; $("[data-k=max_output_tokens]", box).value = hit.max_output || "";
+    if (hit.video != null) { e.supports_video = hit.video; $("[data-k=supports_video]", box).checked = hit.video; }
+  };
   const $$tab = () => { tabs.children[epIndex].textContent = e.name || "Endpoint"; };
   $("#fetch-models", box).onclick = async () => {
     const st = $("#settings-status"); st.textContent = "Fetching models…";
@@ -376,18 +387,20 @@ function renderEndpoints() {
       const { models } = await api("/endpoint-models", { method: "POST", body: e });
       $("#model-list", box).innerHTML = models.map((m) => `<option value="${esc(m.id)}">`).join("");
       draft._models = models; st.textContent = `${models.length} models found.`;
-      const hit = models.find((m) => m.id === e.model); if (hit) { e.supports_video = hit.video; $("[data-k=supports_video]", box).checked = hit.video; }
+      applyModelInfo(e, box);
     } catch (err) { st.textContent = "Could not list models: " + err.message; }
   };
   const del = $("#del-ep", box); if (del) del.onclick = () => { draft.endpoints.splice(epIndex, 1); epIndex = 0; renderEndpoints(); };
 }
 
 $("#settings-save").onclick = async () => {
-  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.max_output_tokens = +$("#set-tokens").value || 16000;
+  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
   draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
   draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
   draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.expand_reasoning = $("#set-exp-think").checked;
-  draft.gallery_limit = Math.max(10, +$("#set-gal").value || 300);
+  draft.gallery_page_size = Math.min(500, Math.max(5, +$("#set-gal").value || 30));
+  const bad = draft.endpoints.findIndex((x) => !(+x.context_window > 0));
+  if (bad >= 0) { epIndex = bad; showSection("models"); renderEndpoints(); $("#settings-status").textContent = "Set a context window for this model."; return; }
   draft.active_endpoint = draft.endpoints[epIndex]?.id; delete draft._models;
   try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); $("#settings-dialog").close(); }
   catch (e) { $("#settings-status").textContent = "Save failed: " + e.message; }
@@ -411,13 +424,16 @@ function showView(v) { // "chat" | gallery kind
   document.querySelectorAll("[data-gal]").forEach((b) => b.classList.toggle("active", gal && b.dataset.gal === v));
   state.view = v;
 }
-async function openGallery(kind) {
+async function openGallery(kind, page = 1) {
   state.streamToken++; state.cid = null; setRunning(false); setTitle(GAL[kind]); history.replaceState(null, "", location.pathname);
   showView(kind); refreshList();
   $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>';
-  const items = await api(`/gallery?kind=${kind}`);
+  const res = await api(`/gallery?kind=${kind}&page=${page}`);
   if (state.view !== kind) return;
-  g.innerHTML = "";
+  const items = res.items; g.innerHTML = ""; g.scrollTop = 0;
+  const pg = $("#gal-pager"); pg.hidden = res.pages <= 1;
+  pg.innerHTML = `<button ${res.page <= 1 ? "disabled" : ""} data-p="${res.page - 1}">‹ Prev</button><span>Page ${res.page} of ${res.pages} · ${res.total} items</span><button ${res.page >= res.pages ? "disabled" : ""} data-p="${res.page + 1}">Next ›</button>`;
+  pg.onclick = (ev) => { const b = ev.target.closest("[data-p]"); if (b && !b.disabled) openGallery(kind, +b.dataset.p); };
   if (!items.length) { g.innerHTML = '<p class="gal-empty">Nothing here yet.</p>'; return; }
   for (const m of items) {
     const card = el("div", "gal-card"); card.appendChild(mediaNode(m));

@@ -114,7 +114,7 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
         "messages": _chat_messages(messages),
         "stream": True,
         "stream_options": {"include_usage": True},
-        "max_tokens": max_tokens,
+        **({"max_tokens": max_tokens} if max_tokens else {}),
     }
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
@@ -200,7 +200,7 @@ async def _stream_responses(ep, messages, tools, max_tokens) -> AsyncIterator[di
     system, items = _responses_input(messages)
     body: dict[str, Any] = {
         "model": ep["model"], "input": items, "stream": True, "store": False,
-        "max_output_tokens": max_tokens,
+        **({"max_output_tokens": max_tokens} if max_tokens else {}),
     }
     if system:
         body["instructions"] = system
@@ -277,6 +277,7 @@ def _anthropic_messages(messages: list[dict[str, Any]]) -> tuple[str, list[dict[
 
 
 async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[dict[str, Any]]:
+    max_tokens = max_tokens or 16000  # Anthropic requires an explicit limit
     system, msgs = _anthropic_messages(messages)
     body: dict[str, Any] = {"model": ep["model"], "messages": msgs, "max_tokens": max_tokens, "stream": True}
     if system:
@@ -337,6 +338,15 @@ def stream_completion(ep: dict[str, Any], messages: list[dict[str, Any]], tools:
     raise LLMError(f"unknown api_format {fmt}")
 
 
+def _first_int(m: dict[str, Any], keys: tuple[str, ...]) -> int | None:
+    for src in (m, m.get("top_provider") or {}):
+        for k in keys:
+            v = src.get(k)
+            if isinstance(v, (int, float)) and not isinstance(v, bool) and v > 0:
+                return int(v)
+    return None
+
+
 async def list_models(ep: dict[str, Any]) -> list[dict[str, Any]]:
     """Best-effort /models lookup, used by the settings UI to fill the model picker."""
     headers = _headers(ep)
@@ -363,5 +373,7 @@ async def list_models(ep: dict[str, Any]) -> list[dict[str, Any]]:
             "video": "video" in mods,
             "images": ("image" in mods) if mods else None,
             "efforts": m.get("reasoning_efforts") or [],
+            "context": _first_int(m, ("max_model_len", "context_length", "context_window", "max_context_length", "max_input_tokens", "input_token_limit")),
+            "max_output": _first_int(m, ("max_output_tokens", "max_completion_tokens", "max_tokens", "output_token_limit")),
         })
     return out

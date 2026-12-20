@@ -15,13 +15,13 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "endpoints": [],
     "active_endpoint": None,
     "max_tool_rounds": 40,
-    "max_output_tokens": 16000,
+    "compact_threshold": 80,
     "extra_instructions": "",
     "auto_title": True,
     "auto_suggestions": True,
     "history_context": 20,
     "suggestion_count": 3,
-    "gallery_limit": 300,
+    "gallery_page_size": 30,
     "send_on_enter": True,
     "expand_tool_calls": False,
     "expand_reasoning": False,
@@ -61,6 +61,17 @@ def load_settings() -> dict[str, Any]:
     return merged
 
 
+DEFAULT_CONTEXT = 128000
+
+
+def _posint(v: Any) -> int | None:
+    try:
+        n = int(v)
+    except (TypeError, ValueError):
+        return None
+    return n if n > 0 else None
+
+
 def normalize_endpoint(e: dict[str, Any]) -> dict[str, Any]:
     fmt = e.get("api_format", "openai_chat")
     if fmt not in API_FORMATS:
@@ -73,6 +84,8 @@ def normalize_endpoint(e: dict[str, Any]) -> dict[str, Any]:
         "api_key": e.get("api_key") or "",
         "model": e.get("model") or "",
         "reasoning_effort": e.get("reasoning_effort") or "",
+        "context_window": _posint(e.get("context_window")) or DEFAULT_CONTEXT,
+        "max_output_tokens": _posint(e.get("max_output_tokens")),
         "supports_images": bool(e.get("supports_images", True)),
         "supports_video": bool(e.get("supports_video", False)),
         "extra_headers": e.get("extra_headers") or {},

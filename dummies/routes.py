@@ -236,11 +236,15 @@ def register(routes: web.RouteTableDef) -> None:
         await asyncio.get_running_loop().run_in_executor(None, scan)
         found.sort(reverse=True)
         out = []
-        for mt, size, fp in found[:max(10, int(config.load_settings().get("gallery_limit", 300)))]:
+        size_q = int(request.query.get("size") or config.load_settings().get("gallery_page_size") or 30)
+        size_q = max(1, min(size_q, 500))
+        pages = max(1, -(-len(found) // size_q))
+        page = min(max(1, int(request.query.get("page") or 1)), pages)
+        for mt, size, fp in found[(page - 1) * size_q: page * size_q]:
             rel = os.path.relpath(fp, root)
             out.append({"kind": {"mesh": "file", "other": "file"}.get(kind, kind), "name": rel, "mtime": mt, "size": size,
                         "url": tools.media_url("output:" + rel.replace(os.sep, "/"))})
-        return _json(out)
+        return _json({"items": out, "total": len(found), "page": page, "pages": pages, "size": size_q})
 
     @routes.get("/simple/api/media")
     async def media(request):

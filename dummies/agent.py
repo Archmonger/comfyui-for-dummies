@@ -87,11 +87,77 @@ async def _user_parts(msg: dict[str, Any], ep: dict[str, Any], keep_media: bool)
     return parts
 
 
+def _est_tokens(m: dict[str, Any]) -> int:
+    n = len(m.get("text") or "") + len(m.get("reasoning") or "") + len(json.dumps(m.get("tool_calls") or ""))
+    return n // 3 + 300 * len([a for a in m.get("attachments") or [] if a.get("kind") in ("image", "video")]) + 50
+
+
+def _split_summary(history: list[dict[str, Any]]) -> tuple[dict[str, Any] | None, list[dict[str, Any]]]:
+    last = next((m for m in reversed(history) if m["role"] == "summary"), None)
+    upto = last["upto"] if last else 0
+    return last, [m for m in history if m["role"] != "summary" and m["id"] > upto]
+
+
+async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[str, Any]], threshold: float) -> list[dict[str, Any]]:
+    """Summarize older messages once the context passes `threshold` of the model's window."""
+    ctx = int(ep.get("context_window") or 0)
+    summary, live = _split_summary(history)
+    if not ctx or len(live) < 3:
+        return history
+    last_a = next((i for i in range(len(live) - 1, -1, -1) if live[i]["role"] == "assistant" and (live[i].get("usage") or {}).get("input")), None)
+    if last_a is not None:
+        u = live[last_a]["usage"]
+        used = u["input"] + u.get("output", 0) + sum(_est_tokens(m) for m in live[last_a + 1:])
+    else:
+        used = len((summary or {}).get("text", "")) // 3 + sum(_est_tokens(m) for m in live)
+    if used < ctx * threshold:
+        return history
+    users = [m for m in live if m["role"] == "user"]
+    if len(users) < 2:
+        return history  # the whole context is one turn; nothing older to fold away
+    upto = users[-1]["id"] - 1
+    old = [m for m in live if m["id"] <= upto]
+    lines = []
+    if summary:
+        lines.append("[Earlier summary]\n" + summary["text"])
+    for m in old:
+        r = m["role"]
+        if r == "user":
+            names = ", ".join(a["name"] for a in m.get("attachments") or [])
+            lines.append("USER: " + tools.clip(m.get("text") or "", 2000) + (f" [attachments: {names}]" if names else ""))
+        elif r == "assistant":
+            calls = "; ".join(f"{c['name']}({tools.clip(json.dumps(c['args'], ensure_ascii=False), 300)})" for c in m.get("tool_calls") or [])
+            lines.append("ASSISTANT: " + tools.clip(m.get("text") or "", 1500) + (f" [tool calls: {calls}]" if calls else ""))
+        elif r == "tool":
+            lines.append("TOOL RESULT: " + tools.clip(m.get("text") or "", 500))
+    transcript = "\n".join(lines)
+    cap = max(4000, int(ctx * 0.5 * 3))
+    if len(transcript) > cap:
+        transcript = "[…older part trimmed…]\n" + transcript[-cap:]
+    await rs.emit({"type": "status", "text": "Compacting conversation…"})
+    try:
+        text = await titles._complete(
+            ep, "You compress chat history for an AI assistant that operates ComfyUI. Write a dense, factual summary that lets the assistant "
+                "continue seamlessly: the user's goals and preferences, workflows created or used (names, key parameters, models), files made or attached "
+                "(exact names), results and problems, and anything still pending. No preamble.",
+            "Summarize this conversation so far:\n\n" + transcript, 1500)
+    except Exception:
+        return history
+    if not text:
+        return history
+    mid = store.add_message(rs.conv_id, "summary", {"text": text, "upto": upto})
+    await rs.emit({"type": "status", "text": ""})
+    return store.get_messages(rs.conv_id)
+
+
 async def prepare(history: list[dict[str, Any]], ep: dict[str, Any]) -> list[dict[str, Any]]:
     """Persisted messages -> neutral message list (with media re-encoded for the model)."""
     s = load_settings()
     extra = (s.get("extra_instructions") or "").strip()
     system = SYSTEM_PROMPT + f"\nToday is {dt.date.today().isoformat()}." + (f"\n\nUser's standing instructions:\n{extra}" if extra else "")
+    summary, history = _split_summary(history)
+    if summary:
+        system += "\n\nSummary of the earlier part of this conversation (older messages were compacted to save context):\n" + summary["text"]
     out: list[dict[str, Any]] = [{"role": "system", "text": system}]
     last_user_ids = [m["id"] for m in history if m["role"] == "user"][-4:]
     media_tool_ids = [m["id"] for m in history if m["role"] == "tool" and m.get("attach")][-3:]
@@ -202,12 +268,13 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     cid = rs.conv_id
     settings = load_settings()
     max_rounds = int(settings.get("max_tool_rounds") or 40)
-    max_tokens = int(settings.get("max_output_tokens") or 16000)
+    max_tokens = ep.get("max_output_tokens") or None
+    threshold = min(95, max(30, int(settings.get("compact_threshold") or 80))) / 100
     text = reasoning = ""
     calls: list[dict[str, Any]] = []
     try:
         for rnd in range(max_rounds):
-            history = store.get_messages(cid)
+            history = await maybe_compact(rs, ep, store.get_messages(cid), threshold)
             msgs = await prepare(history, ep)
             text = reasoning = ""
             calls = []
