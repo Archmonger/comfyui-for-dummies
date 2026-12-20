@@ -184,6 +184,43 @@ def register(routes: web.RouteTableDef) -> None:
                         "url": tools.media_url("att:" + a["id"])})
         return _json(out)
 
+    @routes.get("/simple/api/gallery")
+    async def gallery(request):
+        import os
+        kind = request.query.get("kind", "image")
+        exts = {
+            "image": {".png", ".jpg", ".jpeg", ".webp", ".gif", ".bmp", ".avif"},
+            "video": {".mp4", ".webm", ".mov", ".mkv", ".avi", ".m4v"},
+            "audio": {".mp3", ".wav", ".flac", ".ogg", ".m4a", ".opus", ".aac"},
+            "mesh": {".glb", ".gltf", ".obj", ".stl", ".ply", ".fbx", ".usdz"},
+        }
+        known = set().union(*exts.values())
+        root = tools.ops.comfy_dirs()["output"]
+        found = []
+
+        def scan():
+            for dp, dns, fns in os.walk(root):
+                dns[:] = [d for d in dns if not d.startswith(".")]
+                for fn in fns:
+                    ext = os.path.splitext(fn)[1].lower()
+                    if fn.startswith(".") or ext == ".json" and kind != "other":
+                        continue
+                    ok = ext not in known if kind == "other" else ext in exts.get(kind, ())
+                    if ok:
+                        fp = os.path.join(dp, fn)
+                        try:
+                            found.append((os.path.getmtime(fp), os.path.getsize(fp), fp))
+                        except OSError:
+                            pass
+        await asyncio.get_running_loop().run_in_executor(None, scan)
+        found.sort(reverse=True)
+        out = []
+        for mt, size, fp in found[:300]:
+            rel = os.path.relpath(fp, root)
+            out.append({"kind": {"mesh": "file", "other": "file"}.get(kind, kind), "name": rel, "mtime": mt, "size": size,
+                        "url": tools.media_url("output:" + rel.replace(os.sep, "/"))})
+        return _json(out)
+
     @routes.get("/simple/api/media")
     async def media(request):
         p = tools.resolve_ref(request.query.get("ref", ""))

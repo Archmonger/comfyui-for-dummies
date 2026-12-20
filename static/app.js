@@ -372,3 +372,20 @@ $("#settings-save").onclick = async () => {
   if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash);
   if (!state.settings.endpoints.length) openSettings();
 })();
+
+// ------------------------------------------------------------------ library / gallery
+const GAL = { image: "Images", video: "Video", audio: "Audio", mesh: "3D Mesh", other: "Other Files" };
+async function openGallery(kind) {
+  $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>'; $("#gallery").hidden = false;
+  const items = await api(`/gallery?kind=${kind}`);
+  g.innerHTML = "";
+  if (!items.length) { g.innerHTML = '<p class="gal-empty">Nothing here yet.</p>'; return; }
+  for (const m of items) {
+    const card = el("div", "gal-card"); card.appendChild(mediaNode(m));
+    const cap = el("div", "gal-cap", esc(m.name.split("/").pop())); cap.title = m.name + " · " + new Date(m.mtime * 1000).toLocaleString(); card.appendChild(cap);
+    g.appendChild(card);
+  }
+}
+document.querySelectorAll("[data-gal]").forEach((b) => (b.onclick = () => openGallery(b.dataset.gal)));
+$("#gal-close").onclick = () => ($("#gallery").hidden = true);
+document.addEventListener("keydown", (e) => { if (e.key === "Escape") $("#gallery").hidden = true; });
