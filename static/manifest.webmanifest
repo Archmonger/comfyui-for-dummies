@@ -1,5 +1,5 @@
 {
- "name": "ComfyUI For Dummies",
+ "name": "ComfyUI",
  "short_name": "ComfyUI",
  "description": "A ChatGPT-style assistant that builds and runs ComfyUI workflows for you.",
  "start_url": "/simple/",
