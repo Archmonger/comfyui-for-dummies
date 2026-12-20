@@ -71,6 +71,8 @@ def specs() -> list[dict[str, Any]]:
         hidden.add("delete_workflow")
     if not s.get("allow_web_search", True):
         hidden.add("web_search")
+    if not s.get("memories_enabled", True):
+        hidden |= {"add_memory", "edit_memory", "remove_memory"}
     return [{"name": t.name, "description": t.description, "parameters": t.parameters}
             for t in REGISTRY.values() if t.name not in hidden]
 

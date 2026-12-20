@@ -67,6 +67,9 @@ def remove(mid: str) -> bool:
 
 
 def prompt_block() -> str:
+    from .config import load_settings
+    if not load_settings().get("memories_enabled", True):
+        return ""
     items = list_memories()
     if not items:
         return ""

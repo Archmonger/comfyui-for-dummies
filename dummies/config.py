@@ -22,6 +22,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_url_downloads": True,
     "allow_delete_workflows": False,
     "allow_web_search": True,
+    "memories_enabled": True,
     "hf_token": "",
     "extra_instructions": "",
     "auto_title": True,
