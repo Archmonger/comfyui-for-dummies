@@ -168,10 +168,18 @@ async function refreshList() {
   else if (ui.sort === "alpha") convs = [...convs].sort((a, b) => a.title.localeCompare(b.title));
   for (const c of convs) {
     const row = el("div", "conv" + (c.id === state.cid ? " active" : ""));
-    row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Delete">✕</button>`;
+    row.innerHTML = `<span class="name">${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
     row.onclick = () => openConv(c.id);
-    row.ondblclick = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) setTitle(t); } };
-    $(".x", row).onclick = async (e) => { e.stopPropagation(); if (!confirm(`Delete "${c.title}"?`)) return; await api(`/conversations/${c.id}`, { method: "DELETE" }); if (c.id === state.cid) newChat(); else refreshList(); };
+    const rename = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) setTitle(t); } };
+    const del = async () => { if (!confirm(`Delete "${c.title}"?`)) return; await api(`/conversations/${c.id}`, { method: "DELETE" }); if (c.id === state.cid) newChat(); else refreshList(); };
+    row.ondblclick = rename;
+    $(".x", row).onclick = (e) => {
+      e.stopPropagation(); document.querySelectorAll(".conv-menu").forEach((m) => m.remove());
+      const m = el("div", "conv-menu"); m.innerHTML = '<button class="ren">Rename</button><button class="del">Delete</button>';
+      const r = e.currentTarget.getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = r.bottom + 4 + "px";
+      $(".ren", m).onclick = () => { m.remove(); rename(); }; $(".del", m).onclick = () => { m.remove(); del(); };
+      document.body.appendChild(m); setTimeout(() => document.addEventListener("click", () => m.remove(), { once: true }));
+    };
     list.appendChild(row);
   }
 }
