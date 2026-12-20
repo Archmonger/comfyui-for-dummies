@@ -72,6 +72,16 @@
           <select id="endpoint-select" title="Model"></select>
           <button id="send-btn" class="send" title="Send">➤</button>
         </div>
+        <div id="metrics" aria-label="Chat metrics">
+          <span class="m" data-m="in" title="Prompt tokens of the last response">↑ <b>—</b></span>
+          <span class="m" data-m="out" title="Tokens generated in the last response">↓ <b>—</b></span>
+          <span class="m" data-m="tps" title="Generation speed (tokens/second)"><b>—</b> tok/s</span>
+          <span class="m" data-m="ttft" title="Time to first token">TTFT <b>—</b></span>
+          <span class="m" data-m="time" title="Total time of the last response">⏱ <b>—</b></span>
+          <span class="m" data-m="cached" title="Prompt tokens served from cache" hidden>cached <b>—</b></span>
+          <span class="m" data-m="reasoning" title="Reasoning tokens" hidden>thinking <b>—</b></span>
+          <span class="m ctx" data-m="ctx" title="Context window used"><b>—</b></span>
+        </div>
       </footer>
     </main>
   </div>

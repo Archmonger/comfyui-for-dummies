@@ -155,6 +155,7 @@ function handleEvent(ev) {
     case "assistant_end": {
       const c = state.cur; if (!c) break;
       c.streaming = false; if (c.bubble) { c.bubble.classList.remove("cursor"); c.bubble.innerHTML = renderMarkdown(c.text); }
+      if (ev.usage && ev.usage.input !== undefined) setMetrics(ev.usage);
       break;
     }
     case "error": {
@@ -243,7 +244,7 @@ function replayPersisted(msgs) {
       if (m.reasoning) handleEvent({ type: "reasoning", delta: m.reasoning });
       if (m.text) handleEvent({ type: "text", delta: m.text });
       (m.tool_calls || []).forEach((c) => handleEvent({ type: "tool_call", ...c }));
-      handleEvent({ type: "assistant_end" });
+      handleEvent({ type: "assistant_end", usage: m.usage });
     } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, present: m.present, seconds: m.seconds });
     else if (m.role === "summary") addCompaction(m.text);
     else if (m.role === "review") { state.cur = null; addReview(m); }
@@ -267,6 +268,22 @@ function emptyState() {
   return e;
 }
 messagesEl.addEventListener("click", (e) => { const b = e.target.closest("[data-s]"); if (b) { $("#input").value = b.dataset.s; send(); } });
+
+// ------------------------------------------------------------------ metrics
+const fmtN = (n) => (n >= 10000 ? (n / 1000).toFixed(0) + "k" : n >= 1000 ? (n / 1000).toFixed(1) + "k" : String(n));
+function setMetrics(u) {
+  const set = (k, v, show = true) => { const e = document.querySelector(`#metrics [data-m=${k}]`); if (!e) return; e.hidden = !show; $("b", e).textContent = v; };
+  const has = (v) => v !== undefined && v !== null;
+  const ep = state.settings?.endpoints?.find((e) => e.id === $("#endpoint-select").value);
+  set("in", u && has(u.input) ? fmtN(u.input) : "—"); set("out", u && has(u.output) ? fmtN(u.output) : "—");
+  set("tps", u && has(u.tps) ? u.tps.toFixed(1) : "—"); set("ttft", u && has(u.ttft) ? u.ttft.toFixed(2) + "s" : "—");
+  set("time", u && has(u.seconds) ? u.seconds.toFixed(1) + "s" : "—");
+  set("cached", u && u.cached ? fmtN(u.cached) : "—", !!(u && u.cached)); set("reasoning", u && u.reasoning ? fmtN(u.reasoning) : "—", !!(u && u.reasoning));
+  const win = +ep?.context_window || 0;
+  set("ctx", u && has(u.input) && win ? Math.min(100, Math.round(((u.input + (u.output || 0)) / win) * 100)) + "%" : "—");
+  const c = $("#metrics .ctx"); c.title = win && u?.input ? `Context used: ${fmtN(u.input + (u.output || 0))} of ${fmtN(win)} tokens` : "Context window used";
+  state.lastUsage = u || null;
+}
 
 // ------------------------------------------------------------------ conversations
 if ("serviceWorker" in navigator) navigator.serviceWorker.register("/simple/sw.js", { scope: "/simple/" }).catch(() => {});
@@ -312,7 +329,7 @@ async function refreshList() {
 function newChat() {
   showView("chat");
   state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
-  messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
+  messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null);
   setTitle(""); history.replaceState(null, "", location.pathname);
   refreshList(); $("#input").focus();
 }
@@ -321,6 +338,7 @@ async function openConv(id) {
   state.streamToken++; showView("chat");
   const c = await api(`/conversations/${id}`);
   state.reviewSig = undefined; state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
+  setMetrics(null);
   replayPersisted(c.messages);
   pinBottom();
   setRunning(c.running);
@@ -520,7 +538,7 @@ async function loadSettings() {
   enhanceSelect(sel);
 }
 $("#endpoint-select").onchange = async (e) => {
-  state.settings.active_endpoint = e.target.value; await api("/settings", { method: "PUT", body: state.settings });
+  state.settings.active_endpoint = e.target.value; setMetrics(state.lastUsage); await api("/settings", { method: "PUT", body: state.settings });
 };
 
 function openSettings() {

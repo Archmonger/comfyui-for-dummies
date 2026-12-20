@@ -4,7 +4,7 @@ All three adapters consume the same neutral message list and yield the same even
     {"type": "text", "delta": str}
     {"type": "reasoning", "delta": str}
     {"type": "tool_call", "id": str, "name": str, "args": dict}
-    {"type": "usage", "input": int, "output": int}
+    {"type": "usage", "input": int, "output": int, "cached"?: int, "reasoning"?: int, "server_tps"?: float}
 Neutral messages:
     {"role": "system", "text": str}
     {"role": "user", "parts": [{"type":"text","text"} | {"type":"image","mime","b64"} | {"type":"video","mime","b64"}]}
@@ -124,6 +124,8 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
     if ep.get("api_key"):
         headers["Authorization"] = f"Bearer {ep['api_key']}"
     calls: dict[int, dict[str, Any]] = {}
+    usage_obj: dict[str, Any] = {}
+    timings: dict[str, Any] = {}
     async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
         async with s.post(f"{ep['base_url']}/chat/completions", json=body, headers=headers) as resp:
             await _check(resp)
@@ -134,8 +136,9 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
                 if j.get("error"):
                     raise LLMError(str(j["error"]))
                 if j.get("usage"):
-                    u = j["usage"]
-                    yield {"type": "usage", "input": u.get("prompt_tokens", 0), "output": u.get("completion_tokens", 0)}
+                    usage_obj = j["usage"]
+                if j.get("timings"):
+                    timings = j["timings"]
                 for ch in j.get("choices") or []:
                     d = ch.get("delta") or {}
                     rc = d.get("reasoning_content") or d.get("reasoning")
@@ -155,6 +158,11 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
     for i in sorted(calls):
         c = calls[i]
         yield {"type": "tool_call", "id": c["id"] or f"call_{i}", "name": c["name"], "args": _loads(c["args"])}
+    if usage_obj or timings:
+        u = usage_obj
+        yield _usage_event(u.get("prompt_tokens"), u.get("completion_tokens"),
+                           (u.get("prompt_tokens_details") or {}).get("cached_tokens") or u.get("cache_read_input_tokens"),
+                           (u.get("completion_tokens_details") or {}).get("reasoning_tokens"), timings)
 
 
 # ============================================================ OpenAI Responses
@@ -230,7 +238,9 @@ async def _stream_responses(ep, messages, tools, max_tokens) -> AsyncIterator[di
                                "name": it.get("name", ""), "args": _loads(it.get("arguments", ""))}
                 elif t == "response.completed":
                     u = (j.get("response") or {}).get("usage") or {}
-                    yield {"type": "usage", "input": u.get("input_tokens", 0), "output": u.get("output_tokens", 0)}
+                    yield _usage_event(u.get("input_tokens"), u.get("output_tokens"),
+                                       (u.get("input_tokens_details") or {}).get("cached_tokens"),
+                                       (u.get("output_tokens_details") or {}).get("reasoning_tokens"))
                 elif t in ("response.failed", "error"):
                     raise LLMError(json.dumps(j.get("response", {}).get("error") or j)[:800])
 
@@ -296,7 +306,7 @@ async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[di
     base = ep["base_url"]
     url = f"{base}/messages" if base.endswith("/v1") else f"{base}/v1/messages"
     blocks: dict[int, dict[str, Any]] = {}
-    usage_in = 0
+    usage_in = cache_read = 0
     async with aiohttp.ClientSession(timeout=TIMEOUT) as s:
         async with s.post(url, json=body, headers=headers) as resp:
             await _check(resp)
@@ -304,7 +314,9 @@ async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[di
                 j = _loads(data)
                 t = j.get("type") or event
                 if t == "message_start":
-                    usage_in = ((j.get("message") or {}).get("usage") or {}).get("input_tokens", 0)
+                    mu = (j.get("message") or {}).get("usage") or {}
+                    cache_read = mu.get("cache_read_input_tokens", 0) or 0
+                    usage_in = (mu.get("input_tokens", 0) or 0) + cache_read + (mu.get("cache_creation_input_tokens", 0) or 0)
                 elif t == "content_block_start":
                     cb = j.get("content_block") or {}
                     blocks[j["index"]] = {"type": cb.get("type"), "id": cb.get("id"), "name": cb.get("name"), "json": ""}
@@ -321,7 +333,7 @@ async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[di
                     if b and b["type"] == "tool_use":
                         yield {"type": "tool_call", "id": b["id"], "name": b["name"], "args": _loads(b["json"])}
                 elif t == "message_delta":
-                    yield {"type": "usage", "input": usage_in, "output": (j.get("usage") or {}).get("output_tokens", 0)}
+                    yield _usage_event(usage_in, (j.get("usage") or {}).get("output_tokens"), cache_read)
                 elif t == "error":
                     raise LLMError(json.dumps(j.get("error") or j)[:800])
 
@@ -336,6 +348,21 @@ def stream_completion(ep: dict[str, Any], messages: list[dict[str, Any]], tools:
     if fmt == "anthropic":
         return _stream_anthropic(ep, messages, tools, max_tokens)
     raise LLMError(f"unknown api_format {fmt}")
+
+
+def _usage_event(inp: Any, out: Any, cached: Any = 0, reasoning: Any = 0, timings: dict[str, Any] | None = None) -> dict[str, Any]:
+    """Normalised usage event. Optional fields are only present when the server reported them."""
+    ev: dict[str, Any] = {"type": "usage", "input": int(inp or 0), "output": int(out or 0)}
+    if cached:
+        ev["cached"] = int(cached)
+    if reasoning:
+        ev["reasoning"] = int(reasoning)
+    t = timings or {}   # llama.cpp-style per-request timings
+    if t.get("predicted_per_second"):
+        ev["server_tps"] = float(t["predicted_per_second"])
+    if t.get("prompt_per_second"):
+        ev["server_prompt_tps"] = float(t["prompt_per_second"])
+    return ev
 
 
 def _first_int(m: dict[str, Any], keys: tuple[str, ...]) -> int | None:

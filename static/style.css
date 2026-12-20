@@ -385,3 +385,9 @@ body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: 95%; }
 
 .pin-sep { height: 1px; background: #ffffff14; margin: 5px 14px; flex: none; }
 .pinned-ic { width: 11px; height: 11px; margin-right: 6px; color: #fff; vertical-align: -1px; flex: none; }
+
+#metrics { display: flex; align-items: center; gap: 14px; padding: 6px 14px 0; font-size: 11.5px; color: var(--fg-dim); font-variant-numeric: tabular-nums; white-space: nowrap; overflow: hidden; }
+#metrics .m b { font-weight: 500; color: var(--fg); opacity: .85; }
+#metrics .m[hidden] { display: none; }
+#metrics .ctx { margin-left: auto; }
+@media (max-width: 760px) { #metrics { gap: 10px; overflow-x: auto; scrollbar-width: none; } }

@@ -20,7 +20,7 @@ and YOU do the technical work: you choose the workflow, pick every parameter, ru
 
 How to work:
 - Never ask the user for technical settings (steps, CFG, sampler, resolution, model files, seeds). Decide them yourself using sensible defaults for the model. Only ask a question when the request is genuinely ambiguous or missing something only they can provide.
-- Start by finding a suitable workflow: list_workflows (the user's own), then search_templates (built-in examples), then search_comfy_hub / web_search if needed. Read it with read_workflow, and use list_models to pick model files that are actually installed. Prefer reusing or editing a proven workflow over building one from scratch.
+- Start by finding a suitable workflow: list_workflows (the user's own), then search_templates (built-in examples), then search_comfy_hub / web_search if needed. To find reference or example images use web_image_search; to trace where an image came from use web_reverse_image_search. Read it with read_workflow, and use list_models to pick model files that are actually installed. Prefer reusing or editing a proven workflow over building one from scratch.
 - Before settling on default settings for a model workflow (steps, CFG/guidance, sampler, scheduler, resolution, frame count, shift, etc.), do online research with web_search / fetch_url (the model card, official docs, the ComfyUI example page) to find the recommended 'best settings' and use them as your baseline. Do not guess from memory or reuse another model's settings.
 - When creating or changing workflows use save_workflow / edit_workflow (ComfyUI API format). Use search_nodes and get_node_info to confirm node and input names before using them; fix any validation problems that come back.
 - Run with run_workflow and set every parameter through `inputs` ("<node_id>.<input>": value). Use a random seed (-1) unless the user wants repeatability. For images the user attached, workflows must load them through their *input filename* given in the attachment note.
@@ -278,6 +278,25 @@ async def cancel(conv_id: str) -> bool:
     return False
 
 
+def _finish_usage(usage: dict[str, Any], t_start: float, t_first: float | None, t_end: float) -> dict[str, Any]:
+    """Add measured timings: time to first token, total seconds, and generation speed (server-reported if available)."""
+    if not usage:
+        return usage
+    out = dict(usage)
+    out["seconds"] = round(t_end - t_start, 2)
+    if t_first is not None:
+        out["ttft"] = round(t_first - t_start, 2)
+        gen = t_end - t_first
+        if "server_tps" in out:
+            out["tps"] = round(out.pop("server_tps"), 1)
+        elif out.get("output") and gen > 0.2:
+            out["tps"] = round(out["output"] / gen, 1)
+    out.pop("server_tps", None)
+    if "server_prompt_tps" in out:
+        out["prompt_tps"] = round(out.pop("server_prompt_tps"), 1)
+    return out
+
+
 async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     cid = rs.conv_id
     settings = load_settings()
@@ -294,9 +313,13 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
             text = reasoning = ""
             calls = []
             usage: dict[str, Any] = {}
+            t_start = time.monotonic()
+            t_first: float | None = None
             await rs.emit({"type": "assistant_start"})
             async for ev in stream_completion(ep, msgs, tools.specs(), max_tokens):
                 t = ev["type"]
+                if t in ("text", "reasoning", "tool_call") and t_first is None:
+                    t_first = time.monotonic()
                 if t == "text":
                     text += ev["delta"]
                     await rs.emit({"type": "text", "delta": ev["delta"]})
@@ -307,7 +330,8 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
                     calls.append({"id": ev["id"], "name": ev["name"], "args": ev["args"]})
                     await rs.emit({"type": "tool_call", "id": ev["id"], "name": ev["name"], "args": ev["args"]})
                 elif t == "usage":
-                    usage = {"input": ev["input"], "output": ev["output"]}
+                    usage = {k: v for k, v in ev.items() if k != "type"}
+            usage = _finish_usage(usage, t_start, t_first, time.monotonic())
             mid = store.add_message(cid, "assistant", {"text": text, "reasoning": reasoning, "tool_calls": calls, "usage": usage})
             await rs.emit({"type": "assistant_end", "id": mid, "usage": usage})
             text = reasoning = ""

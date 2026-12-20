@@ -72,7 +72,7 @@ def specs() -> list[dict[str, Any]]:
     if not s.get("allow_delete_models", False):
         hidden.add("delete_model")
     if not s.get("allow_web_search", True):
-        hidden.add("web_search")
+        hidden |= {"web_search", "web_image_search", "web_reverse_image_search"}
     if not s.get("memories_enabled", True):
         hidden |= {"add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories", "get_memory"}
     return [{"name": t.name, "description": t.description, "parameters": t.parameters}
@@ -802,6 +802,61 @@ async def t_edit_memory(ctx, a):
 async def t_remove_memory(ctx, a):
     from . import memories
     return ToolResult(f"Removed [{a['id']}].") if memories.remove(a["id"]) else err(f"No memory with id '{a['id']}'.")
+
+
+@tool("web_image_search",
+      "Search the web for images (DuckDuckGo). Returns, per image: description, image URL, source page URL and size. "
+      "Pass the returned `next` value back as `next` to get the following group of results. "
+      "Use view_image or download_url on an image URL to look at it or use it as an input.",
+      {"query": {"type": "string"},
+       "results": {"type": "integer", "description": "How many images to return (default 5, max 30)."},
+       "next": {"type": "integer", "description": "Pagination offset: 0 for the first group (default), or the `next` value from the previous call."}},
+      ["query"])
+async def t_web_image_search(ctx, a):
+    from . import websearch
+    if not _setting("allow_web_search", True):
+        return err("Web search is disabled in Settings > Security.")
+    try:
+        items, nxt, prov = await websearch.image_search(a["query"], a.get("results") or 5, a.get("next") or 0)
+    except websearch.SearchError as e:
+        return err(str(e))
+    if not items:
+        return ToolResult("No images found." if not a.get("next") else "No more images.")
+    start = int(a.get("next") or 0)
+    lines = []
+    for i, x in enumerate(items, start + 1):
+        size = f" ({x['width']}x{x['height']})" if x.get("width") else ""
+        lines.append(f"{i}. {x['title'] or '(no description)'}{size}\n   image: {x['image']}\n   page: {x['page']}")
+    foot = f"\n\nnext={nxt} for more results." if nxt is not None else "\n\nNo more results."
+    return ToolResult("\n".join(lines) + foot + f"\n(source: {prov})")
+
+
+@tool("web_reverse_image_search",
+      "Reverse image search with TinEye: find where an image appears online and its other sizes/sources. "
+      "`type` is 'URL' when `content` is an image URL, or 'StringEncodedImage' when `content` is the base64 (or data: URL) image itself. "
+      "Pass `page` from the returned `next_page` to get more matches.",
+      {"content": {"type": "string", "description": "Image URL, or base64-encoded image data."},
+       "type": {"type": "string", "enum": ["URL", "StringEncodedImage"]},
+       "page": {"type": "integer", "description": "Result page, starting at 1."}},
+      ["content", "type"])
+async def t_web_reverse_image_search(ctx, a):
+    from . import websearch
+    if not _setting("allow_web_search", True):
+        return err("Web search is disabled in Settings > Security.")
+    kind = str(a.get("type") or "URL")
+    if kind.lower() not in ("url", "stringencodedimage"):
+        return err("type must be 'URL' or 'StringEncodedImage'.")
+    try:
+        matches, nxt = await websearch.reverse_image_search(a["content"], kind, int(a.get("page") or 1))
+    except websearch.SearchError as e:
+        return err(str(e))
+    except Exception as e:
+        return err(f"Reverse image search failed: {e}")
+    if not matches:
+        return ToolResult("No matches found.")
+    lines = [f"{i}. {m['domain']} - {m['page']}\n   image: {m['image']}" + (f"\n   crawled: {m['crawled']}" if m.get("crawled") else "")
+             for i, m in enumerate(matches[:30], 1)]
+    return ToolResult("\n".join(lines) + (f"\n\nnext_page={nxt}" if nxt else "\n\nNo more pages."))
 
 
 @tool("web_search", "Search the web with DuckDuckGo. Returns titles, URLs and snippets; follow up with fetch_url.",
