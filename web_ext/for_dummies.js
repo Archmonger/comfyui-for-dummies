@@ -10,10 +10,10 @@ const forcedLegacy = params.get("legacy") === "1";
 function css() {
   const s = document.createElement("style");
   s.textContent = `
-  #fd-btn { position: fixed; top: 1px; right: 220px; z-index: 1000; height: 32px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px;
-    background: #1f7fd4; color: #fff; border: 0; border-radius: 8px; padding: 0 14px; font: 600 13px/1 system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 10px #1f7fd455; }
-  #fd-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
-  #fd-btn:hover { background: #3593e6; }
+  #fd-btn { background: #a9d4f7 !important; color: #10324f !important; border-radius: 8px !important; margin: 2px 0; }
+  #fd-btn:hover { background: #c2e2fb !important; }
+  #fd-btn svg { width: 18px; height: 18px; fill: currentColor; }
+  #fd-btn .fd-lbl { font-size: 11px; line-height: 1; }
   #fd-overlay { position: fixed; inset: 0; z-index: 100000; background: #000a; display: flex; align-items: center; justify-content: center; }
   #fd-modal { background: #262626; color: #eee; border: 1px solid #444; border-radius: 16px; padding: 26px 28px; width: min(460px, 92vw); font: 15px/1.5 system-ui, sans-serif; }
   #fd-modal h2 { margin: 0 0 8px; font-size: 20px; }
@@ -27,13 +27,26 @@ function css() {
 
 function goChat() { location.href = CHAT_URL; }
 
+const ICON = '<svg viewBox="0 0 24 24"><path d="M12 2l2.1 6.4L20.5 10l-6.4 1.6L12 18l-2.1-6.4L3.5 10l6.4-1.6z"/><path d="M19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z"/></svg>';
+
 function addButton() {
-  const b = document.createElement("button");
-  b.id = "fd-btn";
-  b.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 6.4L20.5 10l-6.4 1.6L12 18l-2.1-6.4L3.5 10l6.4-1.6z"/><path d="M19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z"/></svg><span>Chat (For Dummies)</span>';
-  b.title = "Open the simple chat interface — just describe what you want";
-  b.onclick = goChat;
-  document.body.appendChild(b);
+  const place = () => {
+    if (document.getElementById("fd-btn")) return true;
+    const help = document.querySelector('[data-testid="help-center-button"]');
+    if (!help) return false;
+    const b = help.cloneNode(false); // same classes/sizing as the Help button
+    b.id = "fd-btn"; b.removeAttribute("data-testid"); b.removeAttribute("aria-label");
+    b.className = help.className.replace("comfy-help-center-btn", "");
+    b.title = "Open the simple chat interface — just describe what you want";
+    b.innerHTML = '<div class="side-bar-button-content flex flex-col items-center gap-2"><div class="sidebar-icon-wrapper relative">' + ICON +
+      '</div><span class="fd-lbl side-bar-button-label text-center">Dummies</span></div>';
+    b.onclick = goChat;
+    help.parentElement.insertBefore(b, help);
+    return true;
+  };
+  if (place()) return;
+  const mo = new MutationObserver(() => { if (place()) mo.disconnect(); });
+  mo.observe(document.body, { childList: true, subtree: true });
 }
 
 function showModal() {
