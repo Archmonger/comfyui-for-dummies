@@ -306,3 +306,4 @@ details.think[open] .tsnip { display: none; }
 details.tool > summary, details.think > summary { padding-left: 0; padding-right: 0; }
 details.tool > summary:hover, details.think > summary:hover { background: none; color: #fff; }
 details.tool .body, details.think .body { margin-left: 7px; }
+details.tool > summary, details.think > summary { transition: color .18s ease; }
