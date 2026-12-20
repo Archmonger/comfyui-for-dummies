@@ -1,8 +1,8 @@
 # ComfyUI For Dummies
 
-A ComfyUI custom node pack that adds a ChatGPT-style interface, accessible via a ComfyUI shortcut button (light-blue "Dummies" button in the sidebar).
+A ComfyUI custom node pack that adds a ChatGPT-style interface, accessible via the ComfyUI "Dummies" button in the sidebar.
 
-You describe what you want in plain language; no need to know anything about ComfyUI at all. Your configured AI agent will build the workflow, download AI models, choose every parameter, generate output, inspects for quality, and explain it.
+You describe what you want in plain language; no need to know anything about ComfyUI at all. Your configured AI agent will build the workflow, download AI models, choose every parameter, generate content, inspect for quality, and explain the result.
 
 Turn your ComfyUI into an autonomous end-to-end experience with zero technical knowledge required!
 
