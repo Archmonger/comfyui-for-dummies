@@ -322,6 +322,50 @@ document.addEventListener("paste", (e) => { const fs = [...(e.clipboardData?.fil
 ["dragleave", "drop"].forEach((t) => document.addEventListener(t, (e) => { e.preventDefault(); document.body.classList.remove("dragging"); }));
 document.addEventListener("drop", (e) => addFiles([...e.dataTransfer.files]));
 
+
+// ------------------------------------------------------------------ custom dropdowns (native popups are unreliable)
+let openMenu = null;
+function closeMenu() { if (openMenu) { openMenu.remove(); openMenu = null; } }
+document.addEventListener("mousedown", (e) => { if (openMenu && !e.target.closest(".dd-menu, .dd-btn, .dd-chev")) closeMenu(); });
+window.addEventListener("resize", closeMenu);
+function showMenu(anchor, items, current, onPick) {
+  closeMenu(); if (!items.length) return;
+  const m = el("div", "dd-menu");
+  for (const it of items) {
+    const b = el("button", "dd-item" + (it.value === current ? " sel" : ""), esc(it.label)); b.type = "button";
+    b.onmousedown = (e) => e.preventDefault();
+    b.onclick = () => { closeMenu(); onPick(it.value); };
+    m.appendChild(b);
+  }
+  (anchor.closest("dialog") || document.body).appendChild(m);
+  const r = anchor.getBoundingClientRect(), mh = Math.min(m.scrollHeight, 280);
+  m.style.minWidth = Math.max(r.width, 160) + "px"; m.style.left = r.left + "px"; m.style.maxHeight = "280px";
+  const below = innerHeight - r.bottom, up = below < mh + 12 && r.top > below;
+  m.style.top = up ? Math.max(8, r.top - mh - 4) + "px" : r.bottom + 4 + "px";
+  m.querySelector(".sel")?.scrollIntoView({ block: "nearest" });
+  openMenu = m;
+}
+// <select> -> button that opens our own menu (keeps the select as the source of truth)
+function enhanceSelect(sel) {
+  if (sel._dd) { sel._dd.sync(); return; }
+  const b = el("button", "dd-btn " + (sel.id === "endpoint-select" ? "dd-inline" : "")); b.type = "button";
+  const sync = () => { const o = sel.options[sel.selectedIndex]; b.innerHTML = `<span>${esc(o ? o.text : "")}</span><svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>`; };
+  b.onclick = () => showMenu(b, [...sel.options].map((o) => ({ value: o.value, label: o.text })), sel.value, (v) => {
+    sel.value = v; sync(); sel.dispatchEvent(new Event("input", { bubbles: true })); sel.dispatchEvent(new Event("change", { bubbles: true }));
+  });
+  sel.style.display = "none"; sel.after(b); sel._dd = { sync }; sync();
+}
+// <input list=...> -> text input with our own suggestion menu
+function enhanceCombo(inp, getOptions) {
+  inp.removeAttribute("list");
+  const wrap = el("span", "dd-combo"); inp.before(wrap); wrap.appendChild(inp);
+  const chev = el("button", "dd-chev", '<svg viewBox="0 0 24 24" width="12" height="12" fill="none" stroke="currentColor" stroke-width="2"><path d="M6 9l6 6 6-6"/></svg>'); chev.type = "button"; wrap.appendChild(chev);
+  const open = (filter) => { const q = filter ? inp.value.toLowerCase() : ""; const opts = getOptions().filter((o) => !q || o.toLowerCase().includes(q));
+    showMenu(inp, opts.map((o) => ({ value: o, label: o || "(none)" })), inp.value, (v) => { inp.value = v; inp.dispatchEvent(new Event("input", { bubbles: true })); }); };
+  chev.onclick = () => (openMenu ? closeMenu() : open(false));
+  inp.addEventListener("focus", () => open(false)); inp.addEventListener("input", () => { if (document.activeElement === inp) open(true); });
+}
+
 // ------------------------------------------------------------------ settings
 let draft = null, epIndex = 0;
 const EFFORTS = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
@@ -331,6 +375,7 @@ async function loadSettings() {
   const sel = $("#endpoint-select"); sel.innerHTML = "";
   state.settings.endpoints.forEach((e) => sel.appendChild(new Option(`${e.name} · ${e.model || "no model"}`, e.id, false, e.id === state.settings.active_endpoint)));
   if (!state.settings.endpoints.length) sel.appendChild(new Option("No model configured", ""));
+  enhanceSelect(sel);
 }
 $("#endpoint-select").onchange = async (e) => {
   state.settings.active_endpoint = e.target.value; await api("/settings", { method: "PUT", body: state.settings });
@@ -375,6 +420,9 @@ function renderEndpoints() {
       <label class="field check"><input type="checkbox" data-k="supports_video" ${e.supports_video ? "checked" : ""}> Model accepts native video</label></div></div>
     ${draft.endpoints.length > 1 ? '<button type="button" class="btn-danger" id="del-ep">Remove this endpoint</button>' : ""}</div>`;
   $("[data-k=api_format]", box).value = e.api_format;
+  enhanceSelect($("[data-k=api_format]", box));
+  enhanceCombo($("[data-k=model]", box), () => (draft._models || []).map((m) => m.id));
+  enhanceCombo($("[data-k=reasoning_effort]", box), () => EFFORTS);
   box.querySelectorAll("[data-k]").forEach((inp) => inp.addEventListener("input", () => {
     e[inp.dataset.k] = inp.type === "checkbox" ? inp.checked : inp.type === "number" ? (inp.value ? +inp.value : null) : inp.value;
     if (inp.dataset.k === "model") applyModelInfo(e, box);
