@@ -285,7 +285,7 @@ async function refreshList() {
     if (nPinned && i === nPinned) list.appendChild(el("div", "pin-sep"));
     const row = el("div", "conv" + (c.id === state.cid ? " active" : "") + (c.archived ? " archived" : ""));
     row.title = c.title;
-    row.innerHTML = `<span class="name">${c.pinned ? '<span class="pinned-ic">📌</span>' : ""}${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
+    row.innerHTML = `<span class="name">${c.pinned ? '<svg class="pinned-ic" viewBox="0 0 24 24" fill="currentColor" aria-label="Pinned"><path d="M16 3a1 1 0 0 1 .7 1.7L16 5.4V10l2.6 3.6a1 1 0 0 1-.8 1.6H13v5.2a1 1 0 0 1-2 0v-5.2H6.2a1 1 0 0 1-.8-1.6L8 10V5.4l-.7-.7A1 1 0 0 1 8 3z"/></svg>' : ""}${esc(c.title)}</span>${c.running ? '<span class="busy"></span>' : ""}<button class="x" title="Options">⋮</button>`;
     row.onclick = () => openConv(c.id);
     const rename = async () => { const t = prompt("Rename chat", c.title); if (t) { await api(`/conversations/${c.id}`, { method: "PATCH", body: { title: t } }); refreshList(); if (c.id === state.cid) setTitle(t); } };
     const del = async () => { if (!confirm(`Delete "${c.title}"?`)) return; await api(`/conversations/${c.id}`, { method: "DELETE" }); if (c.id === state.cid) newChat(); else refreshList(); };
