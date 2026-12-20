@@ -67,6 +67,10 @@ def specs() -> list[dict[str, Any]]:
         hidden |= {"huggingface_download"}
     if not s.get("allow_url_downloads", True):
         hidden |= {"download_url"}
+    if not s.get("allow_delete_workflows", False):
+        hidden.add("delete_workflow")
+    if not s.get("allow_web_search", True):
+        hidden.add("web_search")
     return [{"name": t.name, "description": t.description, "parameters": t.parameters}
             for t in REGISTRY.values() if t.name not in hidden]
 
@@ -185,6 +189,28 @@ async def t_list_workflows(ctx, a):
         return ToolResult("No saved workflows" + (f" matching '{q}'." if q else ". Create one with save_workflow, or search_templates for a starting point."))
     lines = [f"- {w['name']}  ({w['source']})" for w in items[:200]]
     return ToolResult("\n".join(lines))
+
+
+@tool("delete_workflow", "Permanently delete a workflow by name (from list_workflows). Cannot be undone.",
+      {"name": {"type": "string"}}, ["name"])
+async def t_delete_workflow(ctx, a):
+    if not _setting("allow_delete_workflows", False):
+        return err("Deleting workflows is disabled in Settings > Security.")
+    name = a["name"]
+    if name.startswith("template:"):
+        return err("Built-in templates cannot be deleted.")
+    clean = ops.safe_wf_name(name)
+    root = ops.user_workflows_dir().resolve()
+    cands = [ops.our_workflows_dir() / f"{clean}.api.json", root / f"{clean}.json"]
+    gone = []
+    for p in cands:
+        rp = p.resolve()
+        if p.exists() and (ops.our_workflows_dir().resolve() in rp.parents or root in rp.parents):
+            p.unlink()
+            gone.append(p.name)
+    if not gone:
+        return err(f"No workflow named '{name}'.")
+    return ToolResult(f"Deleted {', '.join(gone)}.")
 
 
 @tool("read_workflow",
@@ -692,6 +718,8 @@ async def t_hf_download(ctx, a):
 @tool("web_search", "Search the web with DuckDuckGo. Returns titles, URLs and snippets; follow up with fetch_url.",
       {"query": {"type": "string"}, "max_results": {"type": "integer"}}, ["query"])
 async def t_web_search(ctx, a):
+    if not _setting("allow_web_search", True):
+        return err("Web search is disabled in Settings > Security.")
     try:
         async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=30)) as s:
             async with s.post("https://html.duckduckgo.com/html/", data={"q": a["query"]}) as r:

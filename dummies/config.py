@@ -20,6 +20,8 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "embed_in_tools": True,
     "allow_hf_downloads": True,
     "allow_url_downloads": True,
+    "allow_delete_workflows": False,
+    "allow_web_search": True,
     "hf_token": "",
     "extra_instructions": "",
     "auto_title": True,
