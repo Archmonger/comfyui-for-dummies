@@ -342,7 +342,7 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
 /* mobile v2 */
 #m-bar { display: none; }
 @media (max-width: 760px) {
-  #m-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; height: 48px; padding: 0 8px; background: var(--bg); border-bottom: 1px solid var(--border); position: sticky; top: 0; z-index: 10; }
+  #m-bar { display: flex; align-items: center; gap: 8px; flex-shrink: 0; height: 48px; padding: 0 8px; background: var(--bg); border-bottom: 0; position: sticky; top: 0; z-index: 10; }
   #m-menu { position: static; display: flex; }
   #m-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   #messages { padding-top: 8px; }
