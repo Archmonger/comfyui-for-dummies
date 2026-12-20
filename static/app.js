@@ -491,7 +491,7 @@ const EFFORTS = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
 async function loadSettings() {
   state.settings = await api("/settings");
   const sel = $("#endpoint-select"); sel.innerHTML = "";
-  state.settings.endpoints.forEach((e) => sel.appendChild(new Option(`${e.name} · ${e.model || "no model"}`, e.id, false, e.id === state.settings.active_endpoint)));
+  state.settings.endpoints.forEach((e) => sel.appendChild(new Option(e.name || e.model || "Unnamed", e.id, false, e.id === state.settings.active_endpoint)));
   if (!state.settings.endpoints.length) sel.appendChild(new Option("No model configured", ""));
   enhanceSelect(sel);
 }
