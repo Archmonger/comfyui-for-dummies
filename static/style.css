@@ -39,7 +39,7 @@ a { color: var(--accent); }
 #sort-menu { position: absolute; right: 0; top: 28px; z-index: 20; background: #2a2a2a; border: 1px solid var(--border); border-radius: 10px; padding: 4px; min-width: 160px; box-shadow: 0 8px 24px #0008; }
 #sort-menu[hidden] { display: none; }
 #sort-menu button, #sort-menu .chk { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 7px 10px; border-radius: 6px; font-size: 13px; }
-#sort-menu button:hover { background: var(--bg-hover); }
+#sort-menu button:hover { background: #373737; }
 #sort-menu .chk { color: var(--fg-dim); border-top: 1px solid var(--border); margin-top: 4px; border-radius: 0; cursor: pointer; }
 #conv-list { flex: 1; overflow-y: auto; padding: 0 8px; }
 .conv { display: flex; align-items: center; gap: 4px; padding: 5px 10px; border-radius: 8px; cursor: pointer; font-size: 14px; line-height: 1.35; white-space: nowrap; }
@@ -169,7 +169,7 @@ dialog h2 { margin: 0 0 12px; }
 .conv .x:hover { background: #444; color: var(--fg); }
 .conv-menu { position: fixed; z-index: 60; background: #2a2a2a; border: 1px solid var(--border); border-radius: 10px; padding: 4px; min-width: 130px; box-shadow: 0 8px 24px #0008; }
 .conv-menu button { display: block; width: 100%; text-align: left; background: none; border: 0; padding: 7px 10px; border-radius: 6px; font-size: 13px; }
-.conv-menu button:hover { background: var(--bg-hover); }
+.conv-menu button:hover { background: #373737; }
 .conv-menu .del { color: var(--danger); }
 
 /* library */
@@ -260,12 +260,12 @@ dialog { width: min(860px, 94vw); }
 .dd-combo { position: relative; display: block; flex: 1; }
 .dd-combo input { width: 100%; padding-right: 28px; box-sizing: border-box; }
 .dd-chev { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: 0; color: var(--fg-dim); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
-.dd-chev:hover { color: var(--fg); background: var(--bg-hover); }
+.dd-chev:hover { color: var(--fg); background: #373737; }
 .models-pick { display: flex; gap: 8px; align-items: center; }
 .dd-menu { position: fixed; z-index: 100000; overflow-y: auto; background: #2a2a2a; border: 1px solid var(--border); border-radius: 10px; padding: 4px; box-shadow: 0 8px 24px #000a; }
 .dd-item { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--fg); padding: 7px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; white-space: nowrap; }
-.dd-item:hover { background: var(--bg-hover); }
-.dd-item.sel { background: #35363d; font-weight: 600; }
+.dd-item:hover { background: #373737; }
+.dd-item.sel { background: #373737; font-weight: 600; }
 .dd-combo { display: flex; align-items: center; align-self: flex-start; width: 100%; }
 .dd-combo input { flex: 1; min-width: 0; }
 .models-pick .dd-combo { flex: 1; width: auto; }
