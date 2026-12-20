@@ -10,16 +10,17 @@ const forcedLegacy = params.get("legacy") === "1";
 function css() {
   const s = document.createElement("style");
   s.textContent = `
-  #fd-btn { position: fixed; top: 8px; right: 220px; z-index: 1000; background: #4fb3ff; color: #06223a; border: 0; border-radius: 8px;
-    padding: 8px 14px; font: 600 13px/1 system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 10px #4fb3ff55; }
-  #fd-btn:hover { background: #7ac6ff; }
+  #fd-btn { position: fixed; top: 1px; right: 220px; z-index: 1000; height: 32px; box-sizing: border-box; display: inline-flex; align-items: center; gap: 8px;
+    background: #1f7fd4; color: #fff; border: 0; border-radius: 8px; padding: 0 14px; font: 600 13px/1 system-ui, sans-serif; cursor: pointer; box-shadow: 0 2px 10px #1f7fd455; }
+  #fd-btn svg { width: 16px; height: 16px; flex-shrink: 0; }
+  #fd-btn:hover { background: #3593e6; }
   #fd-overlay { position: fixed; inset: 0; z-index: 100000; background: #000a; display: flex; align-items: center; justify-content: center; }
   #fd-modal { background: #262626; color: #eee; border: 1px solid #444; border-radius: 16px; padding: 26px 28px; width: min(460px, 92vw); font: 15px/1.5 system-ui, sans-serif; }
   #fd-modal h2 { margin: 0 0 8px; font-size: 20px; }
   #fd-modal p { margin: 0 0 18px; color: #bbb; }
   #fd-modal .fd-actions { display: flex; gap: 10px; }
   #fd-modal button { flex: 1; padding: 10px 14px; border-radius: 10px; border: 1px solid #555; background: #333; color: #eee; font: 600 14px system-ui; cursor: pointer; }
-  #fd-modal button.fd-yes { background: #4fb3ff; color: #06223a; border-color: #4fb3ff; }
+  #fd-modal button.fd-yes { background: #1f7fd4; color: #fff; border-color: #1f7fd4; }
   #fd-modal label { display: flex; align-items: center; gap: 8px; margin-top: 16px; font-size: 13px; color: #aaa; cursor: pointer; }`;
   document.head.appendChild(s);
 }
@@ -29,7 +30,7 @@ function goChat() { location.href = CHAT_URL; }
 function addButton() {
   const b = document.createElement("button");
   b.id = "fd-btn";
-  b.textContent = "✨ Chat (For Dummies)";
+  b.innerHTML = '<svg viewBox="0 0 24 24" fill="currentColor"><path d="M12 2l2.1 6.4L20.5 10l-6.4 1.6L12 18l-2.1-6.4L3.5 10l6.4-1.6z"/><path d="M19 15l.9 2.6 2.6.9-2.6.9L19 22l-.9-2.6-2.6-.9 2.6-.9z"/></svg><span>Chat (For Dummies)</span>';
   b.title = "Open the simple chat interface — just describe what you want";
   b.onclick = goChat;
   document.body.appendChild(b);
