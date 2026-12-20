@@ -10,8 +10,9 @@ const forcedLegacy = params.get("legacy") === "1";
 function css() {
   const s = document.createElement("style");
   s.textContent = `
-  #fd-btn { background: #a9d4f7 !important; color: #10324f !important; border-radius: 8px !important; margin: 2px 0; }
-  #fd-btn:hover { background: #c2e2fb !important; }
+  #fd-btn { background: transparent; }
+  #fd-btn .sidebar-icon-wrapper { background: #a9d4f7; color: #10324f; border-radius: 8px; width: 32px; height: 32px; display: flex; align-items: center; justify-content: center; transition: background .12s; }
+  #fd-btn:hover .sidebar-icon-wrapper { background: #c2e2fb; }
   #fd-btn svg { width: 18px; height: 18px; fill: currentColor; }
   #fd-btn .fd-lbl { font-size: 11px; line-height: 1; }
   #fd-overlay { position: fixed; inset: 0; z-index: 100000; background: #000a; display: flex; align-items: center; justify-content: center; }
