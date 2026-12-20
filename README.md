@@ -4,9 +4,14 @@ A ComfyUI custom node pack that adds a ChatGPT-style chat at `/simple/`. You des
 
 Inspired by [ComfyUI-Copilot](https://github.com/ATH-MaaS/ComfyUI-Copilot), but with a dedicated chat page instead of an in-editor panel.
 
-![Chat](docs/chat.png)
-
-![Home](docs/home.png)
+<p align="center">
+  <img src="docs/chat.png" width="49%" alt="Chat">
+  <img src="docs/home.png" width="49%" alt="Home">
+</p>
+<p align="center">
+  <img src="docs/mobile-chat.png" width="32%" alt="Mobile chat">
+  <img src="docs/mobile-menu.png" width="32%" alt="Mobile menu">
+</p>
 
 ## Features
 
