@@ -301,3 +301,8 @@ details.think .tlabel { color: inherit; }
 details.think .tsnip { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; min-width: 0; flex: 1; }
 details.think .tsnip:not(:empty)::before { content: "·"; margin-right: 8px; }
 details.think[open] .tsnip { display: none; }
+
+/* tool/think rows: no hover background, bright text on hover, flush-left with message text */
+details.tool > summary, details.think > summary { padding-left: 0; padding-right: 0; }
+details.tool > summary:hover, details.think > summary:hover { background: none; color: #fff; }
+details.tool .body, details.think .body { margin-left: 7px; }
