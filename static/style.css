@@ -361,3 +361,10 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
   #gallery header { padding-left: 12px; padding-right: 12px; }
 }
 @media (max-width: 760px) { dialog .row, dialog .grid2, dialog .two { grid-template-columns: 1fr; flex-direction: column; } dialog input, dialog select { max-width: 100%; box-sizing: border-box; } }
+/* mobile v3 */
+@media (max-width: 760px) {
+  #composer { grid-template-columns: auto minmax(0, 1fr) auto; }
+  #endpoint-select { width: 100%; max-width: 100%; justify-self: stretch; text-overflow: ellipsis; }
+  #composer .dd, #composer .dd-btn.dd-inline { max-width: 100%; }
+  #composer textarea { transition: min-height .25s ease, height .25s ease; }
+}
