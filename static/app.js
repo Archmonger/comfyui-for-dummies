@@ -175,7 +175,7 @@ function addUser(m) {
   $("#empty")?.remove(); state.cur = null;
   const w = el("div", "msg user");
   if (m.attachments?.length) w.appendChild(mediaBlock(m.attachments.map((a) => ({ kind: a.kind, url: a.url, name: a.name }))));
-  if (m.text) w.appendChild(el("div", "bubble", esc(m.text)));
+  if (m.text) w.appendChild(el("div", "bubble", renderMarkdown(m.text)));
   messagesEl.appendChild(w); scrollDown(true);
 }
 
