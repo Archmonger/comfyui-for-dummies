@@ -241,3 +241,11 @@ dialog { width: min(860px, 94vw); }
 .compaction button { background: none; border: 0; color: var(--fg-dim); padding: 2px 6px; border-radius: 6px; }
 .compaction button:hover { color: var(--fg); background: var(--bg-hover); }
 #compact-text { white-space: pre-wrap; max-height: 55vh; overflow-y: auto; background: var(--bg-card); padding: 12px; border-radius: 8px; font: 13px/1.5 inherit; }
+
+/* pill-shaped sidebar buttons, slightly smaller type */
+.side-top .btn-new, .conv, .conv-head .icon-btn, .side-bottom .side-link, .side-head .icon-btn { border-radius: 999px; }
+.side-top .btn-new { font-size: 13px; padding: 6px 14px; }
+.side-top .btn-new .ic { width: 17px; height: 17px; }
+.conv { font-size: 13px; padding: 5px 14px; }
+.conv-title { font-size: 11px; }
+.side-bottom .side-link { font-size: 13px; }
