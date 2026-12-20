@@ -13,6 +13,15 @@ Inspired by [ComfyUI-Copilot](https://github.com/ATH-MaaS/ComfyUI-Copilot), but 
   <img src="docs/mobile-menu.png" width="32%" alt="Mobile menu">
 </p>
 
+## Install
+
+```
+pip install comfyui-for-dummies
+comfyui-for-dummies install /path/to/ComfyUI/custom_nodes
+```
+
+Then restart ComfyUI and open `/simple/`. (You can also `git clone` this repository into `custom_nodes/` and `pip install -r requirements.txt`.)
+
 ## Features
 
 - Dedicated dark chat UI at `/simple/`: conversation history sidebar, streaming replies, collapsible thinking and tool calls, live workflow progress.

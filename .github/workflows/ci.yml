@@ -1,0 +1,18 @@
+name: CI
+on:
+  push:
+    branches: [main]
+  pull_request:
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v7
+      - uses: actions/setup-python@v6
+        with:
+          python-version: "3.13"
+      - name: Syntax check
+        run: python -m compileall -q dummies cli.py __init__.py && node --check static/app.js
+      - name: Build and check package
+        run: pip install build twine && python -m build && twine check dist/*
