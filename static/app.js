@@ -288,7 +288,7 @@ async function refreshList() {
     row.ondblclick = rename;
     $(".x", row).onclick = (e) => {
       e.stopPropagation(); document.querySelectorAll(".conv-menu").forEach((m) => m.remove());
-      const m = el("div", "conv-menu"); m.innerHTML = '<button class="ren">Rename</button><button class="auto">Auto rename</button><button class="arch">' + (c.archived ? "Unarchive" : "Archive") + '</button><button class="del">Delete</button>';
+      const m = el("div", "conv-menu"); m.innerHTML = '<div class="split"><button class="ren">Rename</button><button class="auto" title="Auto rename with AI" aria-label="Auto rename with AI">✨</button></div><button class="arch">' + (c.archived ? "Unarchive" : "Archive") + '</button><button class="del">Delete</button>';
       $(".arch", m).onclick = async () => { m.remove(); await api(`/conversations/${c.id}`, { method: "PATCH", body: { archived: !c.archived } }); refreshList(); };
       const r = e.currentTarget.getBoundingClientRect(); m.style.left = r.left + "px"; m.style.top = r.bottom + 4 + "px";
       $(".ren", m).onclick = () => { m.remove(); rename(); };
