@@ -400,7 +400,7 @@ function renderEndpoints() {
 }
 
 $("#settings-save").onclick = async () => {
-  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 40; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
+  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 100; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
   draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
   draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
   draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.expand_reasoning = $("#set-exp-think").checked;

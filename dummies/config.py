@@ -14,7 +14,7 @@ SECRET_MASK = "********"
 DEFAULT_SETTINGS: dict[str, Any] = {
     "endpoints": [],
     "active_endpoint": None,
-    "max_tool_rounds": 40,
+    "max_tool_rounds": 100,
     "compact_threshold": 80,
     "compact_keep": 15,
     "extra_instructions": "",

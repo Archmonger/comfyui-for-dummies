@@ -270,7 +270,7 @@ async def cancel(conv_id: str) -> bool:
 async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     cid = rs.conv_id
     settings = load_settings()
-    max_rounds = int(settings.get("max_tool_rounds") or 40)
+    max_rounds = int(settings.get("max_tool_rounds") or 100)
     max_tokens = ep.get("max_output_tokens") or None
     keep = max(2, int(settings.get("compact_keep") or 15))
     threshold = min(95, max(30, int(settings.get("compact_threshold") or 80))) / 100
