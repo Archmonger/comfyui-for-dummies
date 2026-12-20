@@ -4,6 +4,10 @@ A ComfyUI custom node pack that adds a ChatGPT-style chat at `/simple/`. You des
 
 Inspired by [ComfyUI-Copilot](https://github.com/ATH-MaaS/ComfyUI-Copilot), but with a dedicated chat page instead of an in-editor panel.
 
+![Chat](docs/chat.png)
+
+![Home](docs/home.png)
+
 ## Features
 
 - Dedicated dark chat UI at `/simple/`: conversation history sidebar, streaming replies, collapsible thinking and tool calls, live workflow progress.
@@ -34,3 +38,13 @@ Clone into `ComfyUI/custom_nodes/`, install `requirements.txt` into ComfyUI's en
 Set `E2E_LLM_BASE_URL` to an OpenAI-compatible endpoint if none is configured yet, then:
 
 `python tests/e2e.py <comfy_base_url> "<prompt>" [attachments...]` drives a live conversation and prints the tool trace.
+
+## Screenshots
+
+`docs/*.png` are generated from synthetic data (a throwaway database and generated placeholder images, never a live instance). After styling changes, regenerate them:
+
+```
+uv run --with aiohttp --with pillow --with beautifulsoup4 --with playwright tools/screenshots.py
+```
+
+Set `CHROMIUM=/path/to/chrome` if Playwright's browser is not installed (`playwright install chromium`).
