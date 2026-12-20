@@ -17,6 +17,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "max_tool_rounds": 100,
     "compact_threshold": 80,
     "compact_keep": 15,
+    "embed_in_tools": True,
     "extra_instructions": "",
     "auto_title": True,
     "auto_suggestions": True,

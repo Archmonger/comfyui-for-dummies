@@ -22,7 +22,7 @@ How to work:
 - When creating or changing workflows use save_workflow / edit_workflow (ComfyUI API format). Use search_nodes and get_node_info to confirm node and input names before using them; fix any validation problems that come back.
 - Run with run_workflow and set every parameter through `inputs` ("<node_id>.<input>": value). Use a random seed (-1) unless the user wants repeatability. For images the user attached, workflows must load them through their *input filename* given in the attachment note.
 - After running, LOOK at the result with view_image / view_video before answering. If it is wrong (garbled, off-prompt, failed), adjust the prompt/parameters or workflow and try again, within reason.
-- Generated files are shown to the user automatically in the chat; do not paste file paths at them. Briefly say what you made and any useful choices, in plain language. Offer natural next steps (variations, upscaling, animating).
+- Generated files and views are tucked inside the collapsed tool details, so the user will NOT see results unless you present them. When the work is done, ALWAYS finish by calling display_result with every image/video/audio/file the user should see (use the output refs from run_workflow), then add a brief message. Do not paste file paths at them. Briefly say what you made and any useful choices, in plain language. Offer natural next steps (variations, upscaling, animating).
 - Be honest about failures and limits (missing models, out-of-memory, nodes not installed). Do not invent file names, node names or models: look them up.
 - Be concise. Don't dump JSON or tool output at the user unless asked.
 """
@@ -354,7 +354,7 @@ async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> Non
         res = tools.err(f"Tool crashed: {type(e).__name__}: {e}")
     body = {
         "tool_call_id": c["id"], "name": c["name"], "text": res.text, "is_error": res.is_error,
-        "attach": res.attach, "display": res.display, "seconds": round(time.time() - t0, 1),
+        "attach": res.attach, "display": res.display, "present": res.present, "seconds": round(time.time() - t0, 1),
     }
     mid = store.add_message(rs.conv_id, "tool", body)
     # UI gets a display-friendly view: attached media is shown too.
@@ -363,4 +363,4 @@ async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> Non
         if ref["kind"] == "image":
             shown.append({"kind": "image", "url": tools.media_url(ref["path"]), "name": Path(ref["path"]).name})
     await rs.emit({"type": "tool_result", "id": c["id"], "message_id": mid, "text": res.text, "is_error": res.is_error,
-                   "display": shown, "seconds": body["seconds"]})
+                   "display": shown, "present": res.present, "seconds": body["seconds"]})

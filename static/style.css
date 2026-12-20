@@ -265,3 +265,10 @@ dialog { width: min(860px, 94vw); }
 .dd-item { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--fg); padding: 7px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .dd-item:hover { background: var(--bg-hover); }
 .dd-item.sel { background: #35363d; font-weight: 600; }
+.dd-combo { display: flex; align-items: center; align-self: flex-start; width: 100%; }
+.dd-combo input { flex: 1; min-width: 0; }
+.models-pick .dd-combo { flex: 1; width: auto; }
+.dd-chev { display: flex; align-items: center; }
+
+.pcap { font-size: 12.5px; color: var(--fg-dim); width: 100%; }
+.tool .body .media { margin-top: 8px; }

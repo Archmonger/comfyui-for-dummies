@@ -28,6 +28,7 @@ class ToolResult:
     is_error: bool = False
     attach: list[dict[str, Any]] = field(default_factory=list)   # media the LLM should see
     display: list[dict[str, Any]] = field(default_factory=list)  # media shown to the user only
+    present: list[dict[str, Any]] = field(default_factory=list)  # final results, always shown in the chat itself
 
 
 @dataclass
@@ -471,6 +472,32 @@ async def t_view_image(ctx, a):
     except Exception as e:
         return err(f"Could not open image: {e}")
     return ToolResult(f"Image {p.name} attached below.", attach=[{"kind": "image", "path": str(p)}])
+
+
+@tool("display_result",
+      "Present finished results to the user in the chat (images, videos, audio, 3D/other files). Call this at the end of the task with every file the user should see. "
+      "Generated files are otherwise tucked inside collapsed tool details. Each item: an output ref like 'output:file.png', attachment name, path or URL.",
+      {"items": {"type": "array", "items": {"type": "object", "properties": {
+          "path": {"type": "string"}, "type": {"type": "string", "enum": ["image", "video", "audio", "file"]},
+          "caption": {"type": "string"}}, "required": ["path"]}}}, ["items"])
+async def t_display_result(ctx, a):
+    out, notes = [], []
+    for it in a.get("items") or []:
+        if isinstance(it, str):
+            it = {"path": it}
+        try:
+            p = await resolve_media_arg(ctx, it["path"])
+        except Exception as e:
+            return err(f"Could not open {it.get('path')}: {e}")
+        if not is_servable(p):
+            return err(f"Cannot display {it['path']}: not inside the ComfyUI folders.")
+        kind = it.get("type") or store.kind_for(p.name)
+        out.append({"kind": kind if kind in ("image", "video", "audio") else "file", "url": media_url(str(p)), "name": p.name,
+                    "caption": (it.get("caption") or "")[:300]})
+        notes.append(p.name)
+    if not out:
+        return err("No items given.")
+    return ToolResult("Shown to the user: " + ", ".join(notes), present=out)
 
 
 @tool("view_video",

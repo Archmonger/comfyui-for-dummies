@@ -100,7 +100,15 @@ function handleEvent(ev) {
         $(".st", d).textContent = ev.is_error ? `✗ failed` : `✓ ${ev.seconds ?? ""}s`;
         $(".res", d).textContent = ev.text.slice(0, 4000);
         $(".progress-label", d).remove(); $(".progressbar", d).remove();
-        if (ev.display?.length) c.root.appendChild(mediaBlock(ev.display));
+        if (ev.display?.length) {
+          if (state.settings?.embed_in_tools !== false) $(".body", d).appendChild(mediaBlock(ev.display));
+          else c.root.appendChild(mediaBlock(ev.display));
+        }
+        if (ev.present?.length) {
+          const blk = mediaBlock(ev.present); blk.classList.add("presented");
+          ev.present.forEach((p) => { if (p.caption) blk.appendChild(el("div", "pcap", esc(p.caption))); });
+          c.root.appendChild(blk);
+        }
       }
       scrollDown(); break;
     }
@@ -145,7 +153,7 @@ function replayPersisted(msgs) {
       if (m.text) handleEvent({ type: "text", delta: m.text });
       (m.tool_calls || []).forEach((c) => handleEvent({ type: "tool_call", ...c }));
       handleEvent({ type: "assistant_end" });
-    } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, seconds: m.seconds });
+    } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, present: m.present, seconds: m.seconds });
     else if (m.role === "summary") addCompaction(m.text);
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
@@ -388,7 +396,7 @@ function openSettings() {
   $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
   $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
   $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
-  $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-exp-think").checked = !!draft.expand_reasoning;
+  $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
   $("#set-gal").value = draft.gallery_page_size ?? 30; showSection("models");
   $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
 }
@@ -451,7 +459,7 @@ $("#settings-save").onclick = async () => {
   draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 100; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
   draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
   draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
-  draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.expand_reasoning = $("#set-exp-think").checked;
+  draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.embed_in_tools = $("#set-embed").checked; draft.expand_reasoning = $("#set-exp-think").checked;
   draft.gallery_page_size = Math.min(500, Math.max(5, +$("#set-gal").value || 30));
   const bad = draft.endpoints.findIndex((x) => !(+x.context_window > 0));
   if (bad >= 0) { epIndex = bad; showSection("models"); renderEndpoints(); $("#settings-status").textContent = "Set a context window for this model."; return; }
