@@ -80,7 +80,7 @@ function handleEvent(ev) {
       const c = ensureAssistant();
       if (c.bubble) c.bubble.classList.remove("cursor");
       const d = el("details", "tool"); if (state.settings?.expand_tool_calls) d.open = true;
-      d.innerHTML = `<summary><span>🔧</span><span class="tname">${esc(ev.name)}</span><span class="brief">${esc(brief(ev.args))}</span><span class="st">running…</span></summary>
+      d.innerHTML = `<summary><span class="tic"><svg class="g-main" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 4-5 4"/><path d="M12 17h7"/></svg><svg class="g-chev" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span><span class="tname">${esc(ev.name)}</span><span class="brief">${esc(brief(ev.args))}</span><span class="st">running…</span></summary>
         <div class="body"><div class="args">${esc(JSON.stringify(ev.args, null, 2))}</div><div class="res"></div></div>
         <div class="progress-label"></div><div class="progressbar" hidden><div></div></div>`;
       c.root.appendChild(d); c.tools[ev.id] = d; scrollDown(); break;
