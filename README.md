@@ -31,7 +31,7 @@ Alternatively, `git clone` this repository into `ComfyUI/custom_nodes/` and `pip
 - The LLM can create, edit and run workflows, and decides which workflow to run and all of its parameters.
 - Tools: `list_workflows`, `read_workflow`, `save_workflow`, `edit_workflow`, `run_workflow`, `search_nodes`, `get_node_info`, `list_models`, `search_templates`, `search_comfy_hub`, `list_files`, `read_file`, `view_image`, `view_video`, `display_result`, `fetch_url`, `download_url`, `web_search` (DuckDuckGo), `huggingface_search`, `huggingface_files`, `huggingface_download`, `add_memory`, `edit_memory`, `remove_memory`, and `delete_workflow` (off by default).
 - Library views in the sidebar (images, videos, audio, 3D, other) browse everything ComfyUI has generated.
-- Memories: the assistant can save short notes (lessons learned, your preferences) that are included in every chat. Manage or disable them under Settings → Memories.
+- Memories: the assistant can save short notes (lessons learned, your preferences) that are included in every chat. Manage or disable them under Settings → Memories. Optionally enable **Automatically review chat for memories** (off by default): after 60 seconds of chat inactivity a reviewer model, given only the memory tools and your existing memories, saves new lessons and preferences. Choose its model and timeout there.
 - Responsive layout: works on phones, with a slide-out sidebar, an expanding input and double-tap zoom on images.
 - Any endpoint speaking OpenAI Chat Completions, OpenAI Responses or Anthropic Messages.
 - The ComfyUI editor gets a light-blue "Dummies" button.

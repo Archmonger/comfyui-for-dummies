@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import media, store, titles, tools
+from . import media, reviewer, store, titles, tools
 from .config import load_settings
 from .llm import LLMError, stream_completion
 
@@ -251,6 +251,7 @@ async def start_regenerate(conv_id: str, endpoint: dict[str, Any]) -> RunState:
 
 
 async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int, replay_user: bool = False) -> RunState:
+    reviewer.cancel(conv_id)
     rs = RunState(conv_id)
     rs.base_msg_id = first_msg_id
     RUNS[conv_id] = rs
@@ -328,6 +329,7 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
         await rs.emit({"type": "error", "message": f"Internal error: {e}"})
     finally:
         rs.finished = True
+        reviewer.schedule(cid, ep)
         await rs.emit({"type": "done"})
 
 

@@ -1,0 +1,117 @@
+"""Optional background reviewer: after a chat goes idle, a model distils lessons/preferences into memories."""
+from __future__ import annotations
+
+import asyncio
+import re
+from typing import Any
+
+from . import config, memories, store, tools
+from .llm import stream_completion
+
+IDLE_SECONDS = 60
+MEMORY_TOOLS = ("add_memory", "edit_memory", "remove_memory")
+_timers: dict[str, asyncio.TimerHandle] = {}
+_reviewed: dict[str, int] = {}   # conv_id -> last message id already reviewed
+
+SYSTEM = (
+    "You review a finished chat between a user and an AI assistant that builds and runs ComfyUI image/video workflows. "
+    "Look for compact, dense, durable lessons learned that would help FUTURE image/video generation projects "
+    "(what worked or failed, good models/settings/workflows, pitfalls) and for the user's stated preferences. "
+    "You are shown all existing memories: never duplicate one; use edit_memory to refine or remove_memory to drop a wrong/obsolete one. "
+    "Each memory must be one or two self-contained sentences. Skip secrets, one-off details and anything trivial. "
+    "If there is nothing worth remembering, make no tool calls and reply 'nothing'."
+)
+
+
+def cancel(conv_id: str) -> None:
+    h = _timers.pop(conv_id, None)
+    if h:
+        h.cancel()
+
+
+def schedule(conv_id: str, ep: dict[str, Any], delay: float = IDLE_SECONDS) -> None:
+    """(Re)start the idle countdown for a conversation."""
+    cancel(conv_id)
+    s = config.load_settings()
+    if not s.get("auto_review_memories") or not s.get("memories_enabled", True):
+        return
+    loop = asyncio.get_running_loop()
+    _timers[conv_id] = loop.call_later(delay, lambda: loop.create_task(review(conv_id, ep)))
+
+
+def _transcript(cid: str) -> tuple[str, int]:
+    lines, last = [], 0
+    for m in store.get_messages(cid):
+        last = m["id"]
+        r = m["role"]
+        t = (m.get("text") or "").strip()
+        if r == "user":
+            lines.append("USER: " + t[:1500])
+        elif r == "assistant":
+            calls = ", ".join(c["name"] for c in m.get("tool_calls") or [])
+            if t or calls:
+                lines.append("ASSISTANT: " + t[:1500] + (f" [tools: {calls}]" if calls else ""))
+        elif r == "tool":
+            lines.append(f"TOOL {m.get('name')}{' (error)' if m.get('is_error') else ''}: " + t[:400])
+    return "\n".join(lines)[-30000:], last
+
+
+async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
+    """Run one review pass; returns a log of memory changes. Safe to call directly (also used for testing)."""
+    _timers.pop(conv_id, None)
+    s = config.load_settings()
+    if not s.get("memories_enabled", True) or store.get_conversation(conv_id) is None:
+        return []
+    text, last = _transcript(conv_id)
+    if not text or _reviewed.get(conv_id) == last:
+        return []
+    _reviewed[conv_id] = last
+    rid = s.get("memory_reviewer_endpoint") or ""
+    ep = (config.get_endpoint(rid) if rid else None) or ep
+    ep = {**ep, "reasoning_effort": "off" if ep.get("reasoning_effort") else ""}
+    timeout = max(10, int(s.get("memory_review_timeout") or 120))
+    specs = [{"name": t.name, "description": t.description, "parameters": t.parameters}
+             for n, t in tools.REGISTRY.items() if n in MEMORY_TOOLS]
+    existing = memories.list_memories()
+    mem_txt = "\n".join(f"- [{m['id']}] {m['text']}" for m in existing) or "(none yet)"
+    msgs: list[dict[str, Any]] = [
+        {"role": "system", "text": SYSTEM},
+        {"role": "user", "parts": [{"type": "text", "text": f"Existing memories:\n{mem_txt}\n\nChat transcript:\n{text}"}]},
+    ]
+    log: list[str] = []
+
+    async def loop() -> None:
+        for _ in range(6):
+            calls: list[dict[str, Any]] = []
+            out = ""
+            async for ev in stream_completion(ep, msgs, specs, ep.get("max_output_tokens") or None):
+                if ev["type"] == "tool_call":
+                    calls.append({"id": ev["id"], "name": ev["name"], "args": ev["args"]})
+                elif ev["type"] == "text":
+                    out += ev["delta"]
+            msgs.append({"role": "assistant", "text": out, "tool_calls": calls})
+            if not calls:
+                return
+            ctx = tools.ToolContext(conv_id, ep, _noop)
+            for c in calls:
+                t = tools.REGISTRY.get(c["name"]) if c["name"] in MEMORY_TOOLS else None
+                if not t or "_raw" in c["args"]:
+                    res = tools.err("Only valid memory tool calls are allowed.")
+                else:
+                    try:
+                        res = await t.handler(ctx, c["args"])
+                        if not res.is_error:
+                            log.append(f"{c['name']}: {c['args']}")
+                    except Exception as e:  # noqa: BLE001
+                        res = tools.err(str(e))
+                msgs.append({"role": "tool", "id": c["id"], "name": c["name"], "text": res.text, "parts": []})
+
+    try:
+        await asyncio.wait_for(loop(), timeout)
+    except Exception as e:  # timeout / LLM errors: silently give up
+        log.append(f"stopped: {type(e).__name__}")
+    return log
+
+
+async def _noop(_p: dict[str, Any]) -> None:
+    return None
