@@ -63,6 +63,10 @@ def _db() -> sqlite3.Connection:
                     role TEXT NOT NULL, body TEXT NOT NULL, created REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS conv_mem(
                     conv_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, snap TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS conv_sys(
+                    conv_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, summary_id INTEGER NOT NULL, system TEXT NOT NULL);
+                CREATE TABLE IF NOT EXISTS conv_tools(
+                    conv_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, snap TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id);
                 CREATE TABLE IF NOT EXISTS attachments(
                     id TEXT PRIMARY KEY, conv_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL,
@@ -109,6 +113,29 @@ def get_mem_seen(cid: str) -> dict[str, Any] | None:
 def set_mem_seen(cid: str, snap: dict[str, Any]) -> None:
     db = _db()
     db.execute("INSERT INTO conv_mem(conv_id,snap) VALUES(?,?) ON CONFLICT(conv_id) DO UPDATE SET snap=excluded.snap", (cid, json.dumps(snap)))
+    db.commit()
+
+
+def get_sys(cid: str) -> dict[str, Any] | None:
+    r = _db().execute("SELECT summary_id, system FROM conv_sys WHERE conv_id=?", (cid,)).fetchone()
+    return {"summary_id": r["summary_id"], "system": r["system"]} if r else None
+
+
+def set_sys(cid: str, summary_id: int, system: str) -> None:
+    db = _db()
+    db.execute("INSERT INTO conv_sys(conv_id,summary_id,system) VALUES(?,?,?) ON CONFLICT(conv_id) DO UPDATE SET summary_id=excluded.summary_id, system=excluded.system",
+               (cid, summary_id, system))
+    db.commit()
+
+
+def get_tools_seen(cid: str) -> dict[str, Any] | None:
+    r = _db().execute("SELECT snap FROM conv_tools WHERE conv_id=?", (cid,)).fetchone()
+    return json.loads(r["snap"]) if r else None
+
+
+def set_tools_seen(cid: str, snap: dict[str, Any]) -> None:
+    db = _db()
+    db.execute("INSERT INTO conv_tools(conv_id,snap) VALUES(?,?) ON CONFLICT(conv_id) DO UPDATE SET snap=excluded.snap", (cid, json.dumps(snap)))
     db.commit()
 
 

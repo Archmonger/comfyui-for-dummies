@@ -35,6 +35,8 @@ How to work:
   - Text-to-speech (controlled voice): https://artificialanalysis.ai/text-to-speech/leaderboard/controlled-voice?open-weights=true
 - Be honest about failures and limits (missing models, out-of-memory, nodes not installed). Do not invent file names, node names or models: look them up.
 - Be concise. Don't dump JSON or tool output at the user unless asked.
+- You do not know the current date or time. Call get_datetime_now whenever it matters (recency, "latest" models, dated file names).
+- Your memory list below is a snapshot from the start of this conversation. Later changes to memories or to your available tools arrive as "[Updated Memories]" / "[Updated Tools]" notes after the user's message; treat them as the latest truth.
 """
 
 _media_cache: dict[tuple[str, float, str], dict[str, Any]] = {}
@@ -163,14 +165,25 @@ async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[s
     return store.get_messages(rs.conv_id)
 
 
-async def prepare(history: list[dict[str, Any]], ep: dict[str, Any]) -> list[dict[str, Any]]:
-    """Persisted messages -> neutral message list (with media re-encoded for the model)."""
-    s = load_settings()
-    extra = (s.get("extra_instructions") or "").strip()
-    system = SYSTEM_PROMPT + f"\nToday is {dt.date.today().isoformat()}." + (f"\n\nUser's standing instructions:\n{extra}" if extra else "") + memories.prompt_block()
+async def prepare(history: list[dict[str, Any]], ep: dict[str, Any], conv_id: str) -> list[dict[str, Any]]:
+    """Persisted messages -> neutral message list (with media re-encoded for the model).
+
+    The system prompt is frozen per conversation: it is built once and only rebuilt when a compaction
+    summary is added, so the chat prefix stays byte-identical between turns (append-only, cache friendly)."""
     summary, history = _split_summary(history)
-    if summary:
-        system += "\n\nSummary of the earlier part of this conversation (older messages were compacted to save context):\n" + summary["text"]
+    sid = summary["id"] if summary else 0
+    row = store.get_sys(conv_id)
+    if row and row["summary_id"] == sid:
+        system = row["system"]
+    else:
+        s = load_settings()
+        extra = (s.get("extra_instructions") or "").strip()
+        system = SYSTEM_PROMPT + (f"\n\nUser's standing instructions:\n{extra}" if extra else "") + memories.prompt_block()
+        if summary:
+            system += "\n\nSummary of the earlier part of this conversation (older messages were compacted to save context):\n" + summary["text"]
+        store.set_sys(conv_id, sid, system)
+        if s.get("memories_enabled", True):
+            store.set_mem_seen(conv_id, memories.snapshot())   # the new system prompt carries today's memories
     out: list[dict[str, Any]] = [{"role": "system", "text": system}]
     last_user_ids = [m["id"] for m in history if m["role"] == "user"][-4:]
     media_tool_ids = [m["id"] for m in history if m["role"] == "tool" and m.get("attach")][-3:]
@@ -186,9 +199,10 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any]) -> list[dic
         if r == "user":
             close_pending()
             out.append({"role": "user", "parts": await _user_parts(m, ep, m["id"] in last_user_ids)})
-        elif r == "memory_update":
+        elif r in ("memory_update", "tools_update"):
             if out and out[-1]["role"] == "user":
-                out[-1]["parts"] = out[-1]["parts"] + [{"type": "text", "text": _memory_update_text(m)}]
+                txt = _memory_update_text(m) if r == "memory_update" else _tools_update_text(m)
+                out[-1]["parts"] = out[-1]["parts"] + [{"type": "text", "text": txt}]
         elif r == "assistant":
             close_pending()
             calls = m.get("tool_calls") or []
@@ -245,8 +259,41 @@ def _note_memory_changes(conv_id: str) -> None:
         store.add_message(conv_id, "memory_update", d)
 
 
+def _tool_hashes() -> dict[str, dict[str, str]]:
+    import hashlib
+    return {t["name"]: {"h": hashlib.sha1(json.dumps([t["description"], t["parameters"]], sort_keys=True).encode()).hexdigest()[:12],
+                        "d": t["description"]} for t in tools.specs()}
+
+
+def _note_tool_changes(conv_id: str) -> None:
+    """If the available tool list changed since the model last saw it, record a note right after the user's message."""
+    now = _tool_hashes()
+    seen = store.get_tools_seen(conv_id)
+    store.set_tools_seen(conv_id, now)
+    if seen is None:
+        return
+    d = {
+        "added": [{"name": n, "description": v["d"]} for n, v in now.items() if n not in seen],
+        "removed": [{"name": n} for n in seen if n not in now],
+        "changed": [{"name": n, "description": v["d"]} for n, v in now.items() if n in seen and seen[n]["h"] != v["h"]],
+    }
+    if any(d.values()):
+        store.add_message(conv_id, "tools_update", d)
+
+
+def _tools_update_text(m: dict[str, Any]) -> str:
+    out = ["[Updated Tools] Your available tools changed since you last saw them (your tool list is up to date):"]
+    for x in m.get("added") or []:
+        out.append(f"+ now available: {x['name']} - {x['description']}")
+    for x in m.get("changed") or []:
+        out.append(f"~ changed: {x['name']} - {x['description']}")
+    for x in m.get("removed") or []:
+        out.append(f"- no longer available: {x['name']}")
+    return "\n".join(out)
+
+
 def _memory_update_text(m: dict[str, Any]) -> str:
-    out = ["[Updated Memories] Your saved memories changed since you last saw them (your full current list is in the system prompt):"]
+    out = ["[Updated Memories] Your saved memories changed since you last saw them (the list in the system prompt is an older snapshot):"]
     for x in m.get("added") or []:
         out.append(f"+ added [{x['id']}] ({memories.fmt_time(x.get('created'))}): {x['text']}")
     for x in m.get("updated") or []:
@@ -265,6 +312,7 @@ async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoin
             atts.append({k: a[k] for k in ("id", "name", "kind", "mime", "path", "comfy_name")})
     mid = store.add_message(conv_id, "user", {"text": text, "attachments": atts})
     _note_memory_changes(conv_id)
+    _note_tool_changes(conv_id)
     conv = store.get_conversation(conv_id)
     if conv and conv["title"] == "New chat":
         store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
@@ -295,9 +343,10 @@ async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int, repl
     user = next((m for m in store.get_messages(conv_id) if m["id"] == first_msg_id), None)
     if user:
         await rs.emit({"type": "user_message", "message": user})
-        nxt = next((m for m in store.get_messages(conv_id) if m["id"] > first_msg_id), None)
-        if nxt and nxt["role"] == "memory_update":
-            await rs.emit({"type": "memory_update", "message": nxt})
+        for nxt in (m for m in store.get_messages(conv_id) if m["id"] > first_msg_id):
+            if nxt["role"] not in ("memory_update", "tools_update"):
+                break
+            await rs.emit({"type": nxt["role"], "message": nxt})
     rs.task = asyncio.create_task(_run(rs, endpoint))
     return rs
 
@@ -341,7 +390,7 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     try:
         for rnd in range(max_rounds):
             history = await maybe_compact(rs, ep, store.get_messages(cid), threshold, keep)
-            msgs = await prepare(history, ep)
+            msgs = await prepare(history, ep, cid)
             text = reasoning = ""
             calls = []
             usage: dict[str, Any] = {}

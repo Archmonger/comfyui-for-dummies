@@ -58,7 +58,7 @@ def _transcript(cid: str) -> tuple[str, int]:
     lines, last = [], 0
     for m in store.get_messages(cid):
         r = m["role"]
-        if r in ("review", "memory_update"):
+        if r in ("review", "memory_update", "tools_update"):
             continue
         last = m["id"]
         t = (m.get("text") or "").strip()
@@ -95,7 +95,7 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
         # Continue the real conversation untouched (same system prompt and history, so the server's prompt cache is reused;
         # compaction summaries are applied exactly as in the chat) and only append the review task as a new user turn.
         from . import agent
-        msgs = await agent.prepare(store.get_messages(conv_id), ep)
+        msgs = await agent.prepare(store.get_messages(conv_id), ep, conv_id)
         msgs.append({"role": "user", "parts": [{"type": "text", "text": f"{FULL_TASK}\n\nCurrent memories:\n{mem_txt}"}]})
     else:
         msgs = [
