@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import media, reviewer, store, titles, tools
+from . import media, memories, reviewer, store, titles, tools
 from .config import load_settings
 from .llm import LLMError, stream_completion
 
@@ -186,6 +186,9 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any]) -> list[dic
         if r == "user":
             close_pending()
             out.append({"role": "user", "parts": await _user_parts(m, ep, m["id"] in last_user_ids)})
+        elif r == "memory_update":
+            if out and out[-1]["role"] == "user":
+                out[-1]["parts"] = out[-1]["parts"] + [{"type": "text", "text": _memory_update_text(m)}]
         elif r == "assistant":
             close_pending()
             calls = m.get("tool_calls") or []
@@ -228,6 +231,31 @@ def is_running(conv_id: str) -> bool:
     return bool(rs and not rs.finished)
 
 
+def _note_memory_changes(conv_id: str) -> None:
+    """On a resumed chat, record (right after the user's message) which memories changed since the model last saw them."""
+    if not load_settings().get("memories_enabled", True):
+        return
+    now = memories.snapshot()
+    seen = store.get_mem_seen(conv_id)
+    store.set_mem_seen(conv_id, now)
+    if seen is None:
+        return
+    d = memories.diff(seen, now)
+    if any(d.values()):
+        store.add_message(conv_id, "memory_update", d)
+
+
+def _memory_update_text(m: dict[str, Any]) -> str:
+    out = ["[Updated Memories] Your saved memories changed since you last saw them (your full current list is in the system prompt):"]
+    for x in m.get("added") or []:
+        out.append(f"+ added [{x['id']}] ({memories.fmt_time(x.get('created'))}): {x['text']}")
+    for x in m.get("updated") or []:
+        out.append(f"~ updated [{x['id']}] (modified {memories.fmt_time(x.get('modified'))}): {x['text']}  (was: {x['old_text']})")
+    for x in m.get("removed") or []:
+        out.append(f"- removed [{x['id']}]: {x['text']}")
+    return "\n".join(out)
+
+
 async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoint: dict[str, Any]) -> RunState:
     atts = []
     for aid in attachment_ids:
@@ -236,6 +264,7 @@ async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoin
             store.bind_attachment(aid, conv_id)
             atts.append({k: a[k] for k in ("id", "name", "kind", "mime", "path", "comfy_name")})
     mid = store.add_message(conv_id, "user", {"text": text, "attachments": atts})
+    _note_memory_changes(conv_id)
     conv = store.get_conversation(conv_id)
     if conv and conv["title"] == "New chat":
         store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
@@ -266,6 +295,9 @@ async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int, repl
     user = next((m for m in store.get_messages(conv_id) if m["id"] == first_msg_id), None)
     if user:
         await rs.emit({"type": "user_message", "message": user})
+        nxt = next((m for m in store.get_messages(conv_id) if m["id"] > first_msg_id), None)
+        if nxt and nxt["role"] == "memory_update":
+            await rs.emit({"type": "memory_update", "message": nxt})
     rs.task = asyncio.create_task(_run(rs, endpoint))
     return rs
 
@@ -361,6 +393,8 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
         await rs.emit({"type": "error", "message": f"Internal error: {e}"})
     finally:
         rs.finished = True
+        if load_settings().get("memories_enabled", True):
+            store.set_mem_seen(cid, memories.snapshot())   # the model's own edits this turn are not "news" next turn
         reviewer.schedule(cid, ep)
         await rs.emit({"type": "done"})
 

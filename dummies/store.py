@@ -61,6 +61,8 @@ def _db() -> sqlite3.Connection:
                     id INTEGER PRIMARY KEY AUTOINCREMENT,
                     conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
                     role TEXT NOT NULL, body TEXT NOT NULL, created REAL NOT NULL);
+                CREATE TABLE IF NOT EXISTS conv_mem(
+                    conv_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, snap TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id);
                 CREATE TABLE IF NOT EXISTS attachments(
                     id TEXT PRIMARY KEY, conv_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL,
@@ -97,6 +99,17 @@ def get_conversation(cid: str) -> dict[str, Any] | None:
 def list_conversations() -> list[dict[str, Any]]:
     rows = _db().execute("SELECT * FROM conversations ORDER BY updated DESC").fetchall()
     return [dict(r) for r in rows]
+
+
+def get_mem_seen(cid: str) -> dict[str, Any] | None:
+    r = _db().execute("SELECT snap FROM conv_mem WHERE conv_id=?", (cid,)).fetchone()
+    return json.loads(r["snap"]) if r else None
+
+
+def set_mem_seen(cid: str, snap: dict[str, Any]) -> None:
+    db = _db()
+    db.execute("INSERT INTO conv_mem(conv_id,snap) VALUES(?,?) ON CONFLICT(conv_id) DO UPDATE SET snap=excluded.snap", (cid, json.dumps(snap)))
+    db.commit()
 
 
 def set_pinned(cid: str, pinned: bool) -> None:

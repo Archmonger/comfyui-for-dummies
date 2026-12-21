@@ -30,6 +30,29 @@ def _save(items: list[dict[str, Any]]) -> None:
     tmp.replace(_path())
 
 
+def fmt_time(ts: float | None) -> str:
+    return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "unknown"
+
+
+def line(m: dict[str, Any]) -> str:
+    """One memory as shown to a model: id, added/modified dates, full (never truncated) text."""
+    created = m.get("created")
+    return f"[{m['id']}] (added {fmt_time(created)}, modified {fmt_time(m.get('modified') or created)}) {m['text']}"
+
+
+def snapshot() -> dict[str, dict[str, Any]]:
+    return {m["id"]: {"text": m["text"], "created": m.get("created"), "modified": m.get("modified") or m.get("created")}
+            for m in list_memories()}
+
+
+def diff(old: dict[str, dict[str, Any]], new: dict[str, dict[str, Any]]) -> dict[str, list[Any]]:
+    return {
+        "added": [{"id": i, **v} for i, v in new.items() if i not in old],
+        "updated": [{"id": i, **v, "old_text": old[i]["text"]} for i, v in new.items() if i in old and old[i]["text"] != v["text"]],
+        "removed": [{"id": i, **v} for i, v in old.items() if i not in new],
+    }
+
+
 def list_memories() -> list[dict[str, Any]]:
     with _lock:
         return _load()
@@ -68,7 +91,8 @@ def add(text: str) -> dict[str, Any]:
     text = text.strip()[:MAX_LEN]
     with _lock:
         items = _load()
-        m = {"id": uuid.uuid4().hex[:6], "text": text, "created": time.time()}
+        now = time.time()
+        m = {"id": uuid.uuid4().hex[:6], "text": text, "created": now, "modified": now}
         items.append(m)
         _save(items)
     return m
@@ -80,6 +104,7 @@ def edit(mid: str, text: str) -> bool:
         for m in items:
             if m["id"] == mid:
                 m["text"] = text.strip()[:MAX_LEN]
+                m["modified"] = time.time()
                 _save(items)
                 return True
     return False
@@ -103,4 +128,4 @@ def prompt_block() -> str:
     if not items:
         return ""
     return ("\n\nYour memories (saved by you or the user across chats; use add_memory/edit_memory/remove_memory to maintain them):\n"
-            + "\n".join(f"- [{m['id']}] {m['text']}" for m in items))
+            + "\n".join("- " + line(m) for m in items))

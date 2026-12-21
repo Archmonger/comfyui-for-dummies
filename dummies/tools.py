@@ -750,6 +750,13 @@ async def t_add_memory(ctx, a):
     return ToolResult(f"Saved memory [{m['id']}].")
 
 
+@tool("get_datetime_now", "Get the current local date, time, weekday and timezone of the server this assistant runs on.", {}, [])
+async def t_get_datetime_now(ctx, a):
+    import datetime as _dt
+    now = _dt.datetime.now().astimezone()
+    return ToolResult(f"{now.strftime('%Y-%m-%d %H:%M:%S')} ({now.strftime('%A')}), timezone {now.tzname()} (UTC{now.strftime('%z')}); ISO 8601: {now.isoformat(timespec='seconds')}")
+
+
 @tool("list_memories",
       "List saved memories (id and text), newest last. Use limit=-1 (default) for all of them, or a positive number for only the most recent N.",
       {"limit": {"type": "integer", "description": "-1 for all (default), or the number of most recent memories to return."}}, [])
@@ -762,7 +769,7 @@ async def t_list_memories(ctx, a):
         items = items[-lim:] if lim else []
     if not items:
         return ToolResult("No memories.")
-    return ToolResult("\n".join(f"[{m['id']}] {m['text']}" for m in items))
+    return ToolResult("\n".join(memories.line(m) for m in items))
 
 
 @tool("get_memory", "Read the current (latest) text of one memory by its id.",
@@ -772,7 +779,7 @@ async def t_get_memory(ctx, a):
     m = memories.get(a.get("id") or "")
     if not m:
         return err(f"No memory with id '{a.get('id')}'.")
-    return ToolResult(f"[{m['id']}] {m['text']}")
+    return ToolResult(memories.line(m))
 
 
 @tool("search_memories",
@@ -787,7 +794,7 @@ async def t_search_memories(ctx, a):
     res = memories.search(q, int(a.get("limit") or 10))
     if not res:
         return ToolResult("No matching memories.")
-    return ToolResult("\n".join(f"[{m['id']}] ({s:.2f}) {m['text']}" for s, m in res))
+    return ToolResult("\n".join(f"({s:.2f}) " + memories.line(m) for s, m in res))
 
 
 @tool("edit_memory", "Replace the text of an existing memory by its id (shown in brackets in your memories list).",

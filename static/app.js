@@ -95,6 +95,7 @@ function renderBubble(c) {
 function handleEvent(ev) {
   switch (ev.type) {
     case "user_message": return addUser(ev.message);
+    case "memory_update": return addMemUpdate(ev.message);
     case "assistant_start": {
       const c = ensureAssistant();
       c.bubble = null; c.text = ""; c.think = null; c.thinkText = ""; c.streaming = true;
@@ -196,6 +197,19 @@ function pinBottom() {
   messagesEl.addEventListener("touchmove", stop, { once: true, passive: true });
 }
 
+function addMemUpdate(m) {
+  const wrap = el("div", "msg assistant");
+  const d = el("details", "tool review ok");
+  const n = (m.added || []).length + (m.updated || []).length + (m.removed || []).length;
+  d.innerHTML = `<summary><span class="tic"><svg class="g-main" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M5 8l5 4-5 4"/><path d="M12 17h7"/></svg><svg class="g-chev" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M6 9l6 6 6-6"/></svg></span><span class="tname">Updated Memories</span><span class="brief">${n} change${n === 1 ? "" : "s"} since the assistant last saw them</span></summary><div class="body"></div>`;
+  const body = $(".body", d);
+  const row = (html) => body.appendChild(el("div", "res", html));
+  (m.added || []).forEach((x) => row(`<b>Added</b> [${esc(x.id)}] ${esc(x.text)}`));
+  (m.updated || []).forEach((x) => row(`<b>Updated</b> [${esc(x.id)}] ${esc(x.text)}<br><span class="muted">was: ${esc(x.old_text)}</span>`));
+  (m.removed || []).forEach((x) => row(`<b>Removed</b> [${esc(x.id)}] ${esc(x.text)}`));
+  wrap.appendChild(d); $("#empty")?.remove(); messagesEl.appendChild(wrap); scrollDown();
+}
+
 function addReview(m) {
   const wrap = el("div", "msg assistant");
   const d = el("details", "tool review " + (m.status === "running" ? "" : m.status === "done" ? "ok" : "err"));
@@ -248,6 +262,7 @@ function replayPersisted(msgs) {
     } else if (m.role === "tool") handleEvent({ type: "tool_result", id: m.tool_call_id, text: m.text || "", is_error: m.is_error, display: m.display, present: m.present, seconds: m.seconds });
     else if (m.role === "summary") addCompaction(m.text);
     else if (m.role === "review") { state.cur = null; addReview(m); }
+    else if (m.role === "memory_update") { state.cur = null; addMemUpdate(m); }
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
   state.cur = null;

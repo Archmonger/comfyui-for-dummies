@@ -18,7 +18,7 @@ SYSTEM = (
     "You review a finished chat between a user and an AI assistant that builds and runs ComfyUI image/video workflows. "
     "Look for compact, dense, durable lessons learned that would help FUTURE image/video generation projects "
     "(what worked or failed, good models/settings/workflows, pitfalls) and for the user's stated preferences. "
-    "You are shown all existing memories: never duplicate one; use edit_memory to refine or remove_memory to drop a wrong/obsolete one. "
+    "You are shown all existing memories in full, each with the date it was added and last modified (use the dates to judge what may be outdated): never duplicate one; use edit_memory to refine or remove_memory to drop a wrong/obsolete one. "
     "Keep the memory list lean: whenever you deem it necessary (overlapping, redundant, outdated, too long or low-value entries), prune with remove_memory or merge related memories into one dense entry with edit_memory plus remove_memory. "
     "Each memory must be one or two self-contained sentences. Skip secrets, one-off details and anything trivial. "
     "If there is nothing worth remembering, make no tool calls and reply 'nothing'."
@@ -45,7 +45,7 @@ def _transcript(cid: str) -> tuple[str, int]:
     lines, last = [], 0
     for m in store.get_messages(cid):
         r = m["role"]
-        if r == "review":
+        if r in ("review", "memory_update"):
             continue
         last = m["id"]
         t = (m.get("text") or "").strip()
@@ -77,7 +77,7 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
     specs = [{"name": t.name, "description": t.description, "parameters": t.parameters}
              for n, t in tools.REGISTRY.items() if n in MEMORY_TOOLS]
     existing = memories.list_memories()
-    mem_txt = "\n".join(f"- [{m['id']}] {m['text']}" for m in existing) or "(none yet)"
+    mem_txt = "\n".join("- " + memories.line(m) for m in existing) or "(none yet)"
     msgs: list[dict[str, Any]] = [
         {"role": "system", "text": SYSTEM},
         {"role": "user", "parts": [{"type": "text", "text": f"Existing memories:\n{mem_txt}\n\nChat transcript:\n{text}"}]},
