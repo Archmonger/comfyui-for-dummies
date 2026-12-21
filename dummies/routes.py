@@ -64,9 +64,7 @@ def register(routes: web.RouteTableDef) -> None:
         body = await request.json()
         ep = config.normalize_endpoint(body)
         if ep["api_key"] in (config.SECRET_MASK, ""):
-            stored = next((e for e in config.load_settings()["endpoints"] if e["id"] == body.get("id")), None)
-            if stored:
-                ep["api_key"] = stored["api_key"]
+            ep["api_key"] = config.stored_key_for(body.get("id"), ep["base_url"])
         try:
             return _json({"models": await llm.list_models(ep)})
         except Exception as e:
@@ -269,10 +267,13 @@ def register(routes: web.RouteTableDef) -> None:
 
     @routes.get("/simple/api/media")
     async def media(request):
-        p = tools.resolve_ref(request.query.get("ref", ""))
-        if not p or not p.exists() or not tools.is_servable(p):
+        ref = request.query.get("ref", "")
+        p = tools.resolve_ref(ref) if tools.MEDIA_REF.match(ref) else None   # refs only: never raw paths or names
+        if not p or not p.is_file() or not tools.is_servable(p):
             return web.Response(status=404, text="not found")
-        return web.FileResponse(p, headers={"Cache-Control": "private, max-age=3600"})
+        # Always a download for navigations, so an uploaded .html/.svg can never run as a page on this origin.
+        return web.FileResponse(p, headers={"Cache-Control": "private, max-age=3600", "Content-Disposition": "attachment",
+                                            "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})
 
 
 import asyncio  # noqa: E402  (used inside stream handler)

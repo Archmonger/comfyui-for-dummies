@@ -107,17 +107,30 @@ def normalize_endpoint(e: dict[str, Any]) -> dict[str, Any]:
     }
 
 
+# Security switches live only in settings.json on the server: the HTTP API can read but never change them.
+SECURITY_KEYS = ("allow_hf_downloads", "allow_url_downloads", "allow_delete_workflows", "allow_delete_models", "allow_web_search")
+
+
+def _same_url(a: str, b: str) -> bool:
+    return (a or "").strip().rstrip("/").lower() == (b or "").strip().rstrip("/").lower()
+
+
+def stored_key_for(endpoint_id: str | None, base_url: str) -> str:
+    """The saved API key of endpoint `endpoint_id`, but only if `base_url` is the URL it was saved with."""
+    stored = next((e for e in load_settings()["endpoints"] if e["id"] == endpoint_id), None)
+    return stored["api_key"] if stored and _same_url(stored["base_url"], base_url) else ""
+
+
 def save_settings(new: dict[str, Any]) -> dict[str, Any]:
     """Merge client-supplied settings; masked API keys keep their stored value."""
     old = load_settings()
-    old_keys = {e["id"]: e["api_key"] for e in old["endpoints"]}
     endpoints = []
-    for raw in new.get("endpoints", []):
+    for raw in new["endpoints"] if "endpoints" in new else old["endpoints"]:
         e = normalize_endpoint(raw)
         if e["api_key"] == SECRET_MASK:
-            e["api_key"] = old_keys.get(e["id"], "")
+            e["api_key"] = stored_key_for(e["id"], e["base_url"])   # a saved key never follows a changed URL
         endpoints.append(e)
-    out = {**old, **{k: v for k, v in new.items() if k in DEFAULT_SETTINGS}}
+    out = {**old, **{k: v for k, v in new.items() if k in DEFAULT_SETTINGS and k not in SECURITY_KEYS}}
     if out.get("hf_token") == SECRET_MASK:
         out["hf_token"] = old.get("hf_token", "")
     out["endpoints"] = endpoints

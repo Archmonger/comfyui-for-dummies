@@ -2,8 +2,11 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
+import ipaddress
 import json
 import re
+import socket
 import tempfile
 import time
 import urllib.parse
@@ -93,7 +96,27 @@ def clip(s: str, n: int = MAX_TEXT) -> str:
 
 
 # ---------------------------------------------------------------- path / ref helpers
+MEDIA_REF = re.compile(r"^(att|output|input|temp|data):")
+
+
+def ref_for_path(p: str | Path) -> str | None:
+    """Turn a real file path into a servable ref (input:/output:/temp:/data:), or None if it is outside those folders."""
+    rp = Path(p).resolve()
+    d = ops.comfy_dirs()
+    for kind in ("output", "input", "temp"):
+        root = d[kind].resolve()
+        if root in rp.parents:
+            return f"{kind}:{rp.relative_to(root).as_posix()}"
+    root = data_dir().resolve()
+    for sub_ in ("attachments", "tmp"):
+        if root / sub_ in rp.parents:
+            return "data:" + rp.relative_to(root).as_posix()
+    return None
+
+
 def media_url(ref: str) -> str:
+    if not MEDIA_REF.match(ref):
+        ref = ref_for_path(ref) or ""
     return "/simple/api/media?ref=" + urllib.parse.quote(ref, safe="")
 
 
@@ -103,28 +126,36 @@ def output_ref(f: dict[str, Any]) -> str:
 
 
 def allowed_roots() -> list[Path]:
+    """The only places the assistant (and the media route) may read: ComfyUI input/output/temp plus our own
+    attachments/tmp. Never the data folder itself (settings.json holds API keys) and never the ComfyUI root."""
     d = ops.comfy_dirs()
-    return [data_dir().resolve(), d["input"].resolve(), d["output"].resolve(), d["temp"].resolve()]
+    return [d["input"].resolve(), d["output"].resolve(), d["temp"].resolve(),
+            (data_dir() / "attachments").resolve(), (data_dir() / "tmp").resolve()]
 
 
 def resolve_ref(ref: str, conv_id: str | None = None) -> Path | None:
     """Map an attachment id/name, 'output:sub/file', or a plain path to a real file."""
-    ref = ref.strip()
+    p = _resolve_ref(ref.strip(), conv_id)
+    return p if p and p.exists() and is_servable(p) else None
+
+
+def _resolve_ref(ref: str, conv_id: str | None) -> Path | None:
     if ref.startswith("att:"):
         a = store.get_attachment(ref[4:])
         return Path(a["path"]) if a else None
-    m = re.match(r"^(output|input|temp):(.*)$", ref)
     d = ops.comfy_dirs()
+    m = re.match(r"^(output|input|temp):(.*)$", ref)
     if m:
-        p = (d[m.group(1)] / m.group(2)).resolve()
-        return p if p.exists() and (d[m.group(1)].resolve() in p.parents) else None
+        return (d[m.group(1)] / m.group(2)).resolve()
+    if ref.startswith("data:"):
+        return (data_dir() / ref[5:]).resolve()
     a = store.find_attachment_by_name(ref, conv_id) or store.find_attachment_by_name(ref)
     if a:
         return Path(a["path"])
     p = Path(ref).expanduser()
-    if p.is_absolute() and p.exists():
+    if p.is_absolute():
         return p
-    for base in (d["output"], d["input"], d["temp"], d["root"]):
+    for base in (d["output"], d["input"], d["temp"]):
         c = base / ref
         if c.exists():
             return c
@@ -136,9 +167,66 @@ def is_servable(p: Path) -> bool:
     return any(r == rp or r in rp.parents for r in allowed_roots())
 
 
+def _ip_public(ip: str) -> bool:
+    a = ipaddress.ip_address(ip.split("%")[0])
+    if a.version == 6 and a.ipv4_mapped:
+        a = a.ipv4_mapped
+    return a.is_global and not a.is_multicast
+
+
+async def _check_public_url(url: str) -> None:
+    """Refuse URLs that point at loopback, private, link-local or otherwise non-public addresses."""
+    u = urllib.parse.urlparse(url)
+    if u.scheme not in ("http", "https") or not u.hostname:
+        raise PermissionError("Only http(s) URLs are allowed.")
+    host = u.hostname
+    try:
+        ips = [str(ipaddress.ip_address(host))]
+    except ValueError:
+        infos = await asyncio.get_running_loop().getaddrinfo(host, u.port or 443, type=socket.SOCK_STREAM)
+        ips = list({i[4][0] for i in infos})
+    if not ips or not all(_ip_public(i) for i in ips):
+        raise PermissionError(f"Refused: {host} is not a public internet address (loopback, private and link-local addresses are blocked).")
+
+
+class _PublicOnlyResolver(aiohttp.abc.AbstractResolver):
+    """Re-checks the addresses at connect time too, so DNS rebinding cannot slip a private IP in after the check."""
+
+    async def resolve(self, host, port=0, family=socket.AF_INET):
+        infos = await asyncio.get_running_loop().getaddrinfo(host, port, family=family, type=socket.SOCK_STREAM)
+        if not infos or not all(_ip_public(i[4][0]) for i in infos):
+            raise OSError(f"Refused: {host} is not a public internet address.")
+        return [{"hostname": host, "host": i[4][0], "port": port, "family": i[0], "proto": 0, "flags": 0} for i in infos]
+
+    async def close(self):
+        return None
+
+
+def public_session(**kw) -> aiohttp.ClientSession:
+    return aiohttp.ClientSession(connector=aiohttp.TCPConnector(resolver=_PublicOnlyResolver()), **kw)
+
+
+@contextlib.asynccontextmanager
+async def public_get(s: aiohttp.ClientSession, url: str, max_redirects: int = 5):
+    """GET that checks every hop (redirects included) against the public-address rule."""
+    for _ in range(max_redirects + 1):
+        await _check_public_url(url)
+        r = await s.get(url, allow_redirects=False)
+        if r.status in (301, 302, 303, 307, 308) and r.headers.get("Location"):
+            url = urllib.parse.urljoin(str(r.url), r.headers["Location"])
+            r.release()
+            continue
+        try:
+            yield r
+        finally:
+            r.release()
+        return
+    raise RuntimeError("Too many redirects.")
+
+
 async def _download(url: str, max_bytes: int = 200 * 1024 * 1024) -> tuple[bytes, str]:
-    async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=300)) as s:
-        async with s.get(url, allow_redirects=True) as r:
+    async with public_session(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=300)) as s:
+        async with public_get(s, url) as r:
             if r.status >= 400:
                 raise RuntimeError(f"HTTP {r.status} fetching {url}")
             buf = bytearray()
@@ -420,6 +508,9 @@ async def t_list_models(ctx, a):
     return ToolResult("\n".join(files[:300]) or "No models found.")
 
 
+NON_MODEL_FOLDERS = {"custom_nodes", "configs", "classifiers"}   # registered in folder_paths but not model weights
+
+
 @tool("delete_model", "Permanently delete a model file from the server's models folder (folder + filename from list_models). Cannot be undone.",
       {"folder": {"type": "string"}, "filename": {"type": "string"}}, ["folder", "filename"])
 async def t_delete_model(ctx, a):
@@ -427,8 +518,8 @@ async def t_delete_model(ctx, a):
         return err("Deleting models is disabled in Settings > Security.")
     import folder_paths  # type: ignore
     folder, fn = a["folder"], a["filename"]
-    if folder not in (folder_paths.folder_names_and_paths or {}):
-        return err(f"Unknown model folder '{folder}'.")
+    if folder in NON_MODEL_FOLDERS or folder not in (folder_paths.folder_names_and_paths or {}):
+        return err(f"Unknown model folder '{folder}'. Only model folders (checkpoints, loras, vae, ...) are allowed.")
     for base in folder_paths.get_folder_paths(folder):
         root = Path(base).resolve()
         p = (root / fn).resolve()
@@ -496,13 +587,21 @@ async def t_search_hub(ctx, a):
 
 
 # ================================================================ files & media
-@tool("list_files", "List files in a directory (relative to the ComfyUI folder, or absolute). Also accepts 'input', 'output'.",
+@tool("list_files", "List files in a directory inside the ComfyUI input, output or temp folders (e.g. 'output', 'input/sub').",
       {"path": {"type": "string"}}, ["path"])
 async def t_list_files(ctx, a):
     d = ops.comfy_dirs()
-    p = d.get(a["path"]) or Path(a["path"]).expanduser()
-    if not p.is_absolute():
-        p = d["root"] / p
+    raw = (a["path"] or "").strip()
+    if raw in ("input", "output", "temp"):
+        p = d[raw]
+    else:
+        p = Path(raw).expanduser()
+        if not p.is_absolute():
+            first, _, rest = raw.replace("\\", "/").partition("/")
+            p = d[first] / rest if first in ("input", "output", "temp") else d["output"] / raw
+    p = p.resolve()
+    if not is_servable(p):
+        return err("Only the ComfyUI input, output and temp folders can be listed.")
     if not p.is_dir():
         return err(f"Not a directory: {p}")
     entries = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
@@ -606,8 +705,8 @@ async def t_view_video(ctx, a):
       {"url": {"type": "string"}, "offset": {"type": "integer"}, "max_chars": {"type": "integer"}}, ["url"])
 async def t_fetch_url(ctx, a):
     try:
-        async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=60)) as s:
-            async with s.get(a["url"], allow_redirects=True) as r:
+        async with public_session(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=60)) as s:
+            async with public_get(s, a["url"]) as r:
                 ctype = r.headers.get("Content-Type", "")
                 if r.status >= 400:
                     return err(f"HTTP {r.status}")

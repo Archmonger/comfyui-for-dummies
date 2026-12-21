@@ -437,6 +437,8 @@ def template_path(name: str) -> Path | None:
         import comfyui_workflow_templates_json as t  # type: ignore
     except Exception:
         return None
+    if not re.fullmatch(r"[\w .()\-]+", name or ""):   # flat template names only: no separators, no '..'
+        return None
     p = Path(t.__file__).parent / "templates" / f"{name}.json"
     return p if p.exists() else None
 
