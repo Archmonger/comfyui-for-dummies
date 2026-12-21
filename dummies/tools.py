@@ -746,7 +746,10 @@ async def t_add_memory(ctx, a):
     from . import memories
     if not (a.get("text") or "").strip():
         return err("text is empty")
-    m = memories.add(a["text"])
+    try:
+        m = memories.add(a["text"])
+    except ValueError as e:
+        return err(str(e))
     return ToolResult(f"Saved memory [{m['id']}].")
 
 
@@ -801,7 +804,11 @@ async def t_search_memories(ctx, a):
       {"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"])
 async def t_edit_memory(ctx, a):
     from . import memories
-    return ToolResult(f"Updated [{a['id']}].") if memories.edit(a["id"], a["text"]) else err(f"No memory with id '{a['id']}'.")
+    try:
+        ok = memories.edit(a["id"], a["text"])
+    except ValueError as e:
+        return err(str(e))
+    return ToolResult(f"Updated [{a['id']}].") if ok else err(f"No memory with id '{a['id']}'.")
 
 
 @tool("remove_memory", "Delete a memory by its id when it is wrong, outdated or no longer useful.",

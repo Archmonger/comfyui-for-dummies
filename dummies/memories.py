@@ -30,6 +30,13 @@ def _save(items: list[dict[str, Any]]) -> None:
     tmp.replace(_path())
 
 
+def check(text: str) -> str:
+    text = (text or "").strip()
+    if len(text) > MAX_LEN:
+        raise ValueError(f"Memory is too long ({len(text)} characters; the limit is {MAX_LEN}). Shorten it, or split it into several memories.")
+    return text
+
+
 def fmt_time(ts: float | None) -> str:
     return time.strftime("%Y-%m-%d %H:%M", time.localtime(ts)) if ts else "unknown"
 
@@ -88,7 +95,7 @@ def get(mid: str) -> dict[str, Any] | None:
 
 
 def add(text: str) -> dict[str, Any]:
-    text = text.strip()[:MAX_LEN]
+    text = check(text)
     with _lock:
         items = _load()
         now = time.time()
@@ -103,7 +110,7 @@ def edit(mid: str, text: str) -> bool:
         items = _load()
         for m in items:
             if m["id"] == mid:
-                m["text"] = text.strip()[:MAX_LEN]
+                m["text"] = check(text)
                 m["modified"] = time.time()
                 _save(items)
                 return True
