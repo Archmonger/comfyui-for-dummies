@@ -399,3 +399,6 @@ body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: 95%; }
 #metrics .m b, #metrics .m small { display: inline-flex; align-items: center; line-height: 1; }
 #metrics .mi, #metrics .ring { display: block; align-self: center; }
 #metrics { padding: 4px 14px; }
+#metrics .m b, #metrics .m small { text-box: trim-both cap alphabetic; }
+@supports not (text-box: trim-both cap alphabetic) { #metrics .m b, #metrics .m small { padding-top: 1px; } }
+#metrics .m b, #metrics .m small { display: block; line-height: 1.2; }
