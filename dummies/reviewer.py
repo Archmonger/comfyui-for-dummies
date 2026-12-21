@@ -24,6 +24,19 @@ SYSTEM = (
     "If there is nothing worth remembering, make no tool calls and reply 'nothing'."
 )
 
+FULL_TASK = (
+    "[Memory review task - this is an automated message from the system, not from the user.] The conversation above has now gone idle. "
+    "Stop working on it and do not reply to the user. For this step you only have the memory tools "
+    "(add_memory, edit_memory, remove_memory, list_memories, search_memories, get_memory); every other tool is unavailable. "
+    "Review the whole conversation above and look for compact, dense, durable lessons learned that would help FUTURE image/video generation projects "
+    "(what worked or failed, good models/settings/workflows, pitfalls) and for the user's stated preferences. "
+    "Your memories are listed below in full, each with the date it was added and last modified (use the dates to judge what may be outdated): never duplicate one; "
+    "use edit_memory to refine or remove_memory to drop a wrong/obsolete one. "
+    "Keep the memory list lean: whenever you deem it necessary (overlapping, redundant, outdated, too long or low-value entries), prune with remove_memory or merge related memories into one dense entry with edit_memory plus remove_memory. "
+    "Each memory must be one or two self-contained sentences. Skip secrets, one-off details and anything trivial. "
+    "If there is nothing worth remembering, make no tool calls and reply 'nothing'."
+)
+
 
 def cancel(conv_id: str) -> None:
     h = _timers.pop(conv_id, None)
@@ -78,10 +91,17 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
              for n, t in tools.REGISTRY.items() if n in MEMORY_TOOLS]
     existing = memories.list_memories()
     mem_txt = "\n".join("- " + memories.line(m) for m in existing) or "(none yet)"
-    msgs: list[dict[str, Any]] = [
-        {"role": "system", "text": SYSTEM},
-        {"role": "user", "parts": [{"type": "text", "text": f"Existing memories:\n{mem_txt}\n\nChat transcript:\n{text}"}]},
-    ]
+    if s.get("memory_review_context") == "full":
+        # Continue the real conversation untouched (same system prompt and history, so the server's prompt cache is reused;
+        # compaction summaries are applied exactly as in the chat) and only append the review task as a new user turn.
+        from . import agent
+        msgs = await agent.prepare(store.get_messages(conv_id), ep)
+        msgs.append({"role": "user", "parts": [{"type": "text", "text": f"{FULL_TASK}\n\nCurrent memories:\n{mem_txt}"}]})
+    else:
+        msgs = [
+            {"role": "system", "text": SYSTEM},
+            {"role": "user", "parts": [{"type": "text", "text": f"Existing memories:\n{mem_txt}\n\nChat transcript:\n{text}"}]},
+        ]
     log: list[str] = []
     steps: list[dict[str, Any]] = []
     t0 = time.time()

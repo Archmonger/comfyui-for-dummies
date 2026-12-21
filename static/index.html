@@ -141,6 +141,7 @@
             <label class="field check"><input type="checkbox" id="set-mem-on"> <span>Enable memories<small>When off, the assistant can't save notes and saved ones are not shown to it. Existing notes are kept.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chat for memories<small>After 60 seconds of chat inactivity, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
             <label class="field">Reviewer model <select id="set-rev-ep"></select></label>
+            <label class="field">Reviewer sees <select id="set-rev-ctx"><option value="snippet">A condensed snippet of the chat</option><option value="full">The full conversation (reuses the server's prompt cache)</option></select></label>
             <label class="field">Reviewer timeout (seconds) <input id="set-rev-timeout" type="number" min="10" max="900" step="10"></label>
             <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
             <div id="mem-list"></div>

@@ -27,6 +27,7 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "auto_review_memories": False,
     "memory_reviewer_endpoint": "",
     "memory_review_timeout": 120,
+    "memory_review_context": "snippet",
     "hf_token": "",
     "extra_instructions": "",
     "auto_title": True,
