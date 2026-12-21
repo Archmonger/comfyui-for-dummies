@@ -402,3 +402,8 @@ body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: 95%; }
 #metrics .m b, #metrics .m small { text-box: trim-both cap alphabetic; }
 @supports not (text-box: trim-both cap alphabetic) { #metrics .m b, #metrics .m small { padding-top: 1px; } }
 #metrics .m b, #metrics .m small { display: block; line-height: 1.2; }
+#metrics { max-width: 560px; margin: 0 auto; padding-bottom: 0; }
+@media (max-width: 760px) {
+  #metrics .m[data-m=in], #metrics .m[data-m=out], #metrics .m[data-m=ttft], #metrics .m[data-m=time], #metrics .m[data-m=reasoning] { display: none; }
+  #metrics { overflow: visible; }
+}
