@@ -278,10 +278,10 @@ function setMetrics(u) {
   set("in", u && has(u.input) ? fmtN(u.input) : "—"); set("out", u && has(u.output) ? fmtN(u.output) : "—");
   set("tps", u && has(u.tps) ? u.tps.toFixed(1) : "—"); set("ttft", u && has(u.ttft) ? u.ttft.toFixed(2) + "s" : "—");
   set("time", u && has(u.seconds) ? u.seconds.toFixed(1) + "s" : "—");
-  set("cached", u && u.cached ? fmtN(u.cached) : "—", !!(u && u.cached)); set("reasoning", u && u.reasoning ? fmtN(u.reasoning) : "—", !!(u && u.reasoning));
+  set("cached", u && u.cached && u.input ? "Cache hit " + Math.min(100, Math.round((u.cached / u.input) * 100)) + "%" : "—", !!(u && u.cached)); set("reasoning", u && u.reasoning ? fmtN(u.reasoning) : "—", !!(u && u.reasoning));
   const win = +ep?.context_window || 0;
   set("ctx", u && has(u.input) && win ? Math.min(100, Math.round(((u.input + (u.output || 0)) / win) * 100)) + "%" : "—");
-  const c = $("#metrics .ctx"); c.title = win && u?.input ? `Context used: ${fmtN(u.input + (u.output || 0))} of ${fmtN(win)} tokens` : "Context window used";
+  const c = $("#metrics .ctx"); const pct = win && u && has(u.input) ? Math.min(100, ((u.input + (u.output || 0)) / win) * 100) : 0; c.style.setProperty("--p", pct + "%"); c.title = win && u?.input ? `Context used: ${fmtN(u.input + (u.output || 0))} of ${fmtN(win)} tokens` : "Context window used";
   state.lastUsage = u || null;
 }
 

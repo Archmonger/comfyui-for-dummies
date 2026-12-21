@@ -73,14 +73,14 @@
           <button id="send-btn" class="send" title="Send">➤</button>
         </div>
         <div id="metrics" aria-label="Chat metrics">
-          <span class="m" data-m="in" title="Prompt tokens of the last response">↑ <b>—</b></span>
-          <span class="m" data-m="out" title="Tokens generated in the last response">↓ <b>—</b></span>
-          <span class="m" data-m="tps" title="Generation speed (tokens/second)"><b>—</b> tok/s</span>
-          <span class="m" data-m="ttft" title="Time to first token">TTFT <b>—</b></span>
-          <span class="m" data-m="time" title="Total time of the last response">⏱ <b>—</b></span>
-          <span class="m" data-m="cached" title="Prompt tokens served from cache" hidden>cached <b>—</b></span>
-          <span class="m" data-m="reasoning" title="Reasoning tokens" hidden>thinking <b>—</b></span>
-          <span class="m ctx" data-m="ctx" title="Context window used"><b>—</b></span>
+          <span class="m" data-m="in" title="Prompt tokens of the last response"><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 19V5M5 12l7-7 7 7"/></svg><b>—</b></span>
+          <span class="m" data-m="out" title="Tokens generated in the last response"><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M12 5v14M19 12l-7 7-7-7"/></svg><b>—</b></span>
+          <span class="m" data-m="tps" title="Generation speed (tokens/second)"><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M13 2L3 14h8l-1 8 10-12h-8z"/></svg><b>—</b><small>tok/s</small></span>
+          <span class="m" data-m="ttft" title="Time to first token"><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><circle cx="12" cy="13" r="8"/><path d="M12 9v4l2 2M9 2h6"/></svg><b>—</b></span>
+          <span class="m" data-m="time" title="Total time of the last response"><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 3h14M5 21h14M7 3v4l5 5-5 5v4M17 3v4l-5 5 5 5v4"/></svg><b>—</b></span>
+          <span class="m" data-m="cached" title="Prompt tokens served from cache" hidden><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><ellipse cx="12" cy="5" rx="8" ry="3"/><path d="M4 5v14c0 1.7 3.6 3 8 3s8-1.3 8-3V5"/></svg><b>—</b></span>
+          <span class="m" data-m="reasoning" title="Reasoning tokens" hidden><svg class="mi" viewBox="0 0 24 24" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M9 18h6M10 22h4M12 2a7 7 0 0 0-4 12.7V17h8v-2.3A7 7 0 0 0 12 2z"/></svg><b>—</b></span>
+          <span class="m ctx" data-m="ctx" title="Context window used"><i class="ring"></i><b>—</b></span>
         </div>
       </footer>
     </main>
