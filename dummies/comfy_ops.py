@@ -616,6 +616,16 @@ async def run_graph(
         try:
             while True:
                 if time.time() - t0 > timeout:
+                    q = await (await s.get(f"{base}/queue")).json()
+                    if state["node"] is None and not any(i[1] == pid for i in q.get("queue_running", [])):
+                        # Never started: remove only our queued prompt; never interrupt the job that is actually running.
+                        await s.post(f"{base}/queue", json={"delete": [pid]})
+                        ahead = len(q.get("queue_running", [])) + sum(1 for i in q.get("queue_pending", []) if i[0] < next((j[0] for j in q.get("queue_pending", []) if j[1] == pid), 1 << 60))
+                        raise WorkflowError(
+                            f"Queued but never executed: waited {int(timeout)}s and the workflow did not start, so it was removed from the queue. "
+                            f"ComfyUI runs one workflow at a time and {ahead} other job(s) were ahead of it (another workflow was still running). "
+                            "Nothing ran and no settings were wrong. Wait for the running job to finish, or tell the user it is busy, then run it again "
+                            "(optionally with a larger timeout_s).")
                     await _interrupt(s, base, pid)
                     raise WorkflowError(f"Timed out after {int(timeout)}s waiting for the workflow; it was cancelled.")
                 async with s.get(f"{base}/history/{pid}") as r:
