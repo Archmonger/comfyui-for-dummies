@@ -84,6 +84,8 @@ now = time.time()
 def convo(title: str, age_hours: float, msgs: list[tuple[str, dict]] | None = None) -> str:
     c = store.create_conversation(title, "demo")
     for role, body in msgs or []:
+        if role == "assistant" and "usage" not in body:   # fake metrics for the bar under the composer
+            body = {**body, "usage": {"input": 18432, "output": 612, "cached": 16384, "reasoning": 240, "tps": 42.7, "ttft": 0.84, "seconds": 15.2}}
         store.add_message(c["id"], role, body)
     db = sqlite3.connect(TMP / "data" / "conversations.db")
     t = now - age_hours * 3600
