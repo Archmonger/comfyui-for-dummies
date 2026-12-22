@@ -452,8 +452,14 @@ function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.he
 $("#input").addEventListener("input", autosize);
 $("#input").addEventListener("keydown", (e) => { 
   if (e.key !== "Enter" || e.isComposing) return;
+  if (matchMedia("(max-width: 760px)").matches) return;   // mobile: Enter always inserts a newline (use the send button)
   const enterSends = state.settings?.send_on_enter !== false;
   if (enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
+});
+// Mobile: tapping anywhere outside the composer drops focus so the expanded input collapses again.
+document.addEventListener("pointerdown", (e) => {
+  if (!matchMedia("(max-width: 760px)").matches || e.target.closest("#composer, .dd-menu, dialog")) return;
+  const a = document.activeElement; if (a && a.closest?.("#composer")) a.blur();
 });
 $("#send-btn").onclick = send;
 $("#new-chat").onclick = newChat;
