@@ -166,7 +166,7 @@ function handleEvent(ev) {
     }
     case "status": { $("#status-note")?.remove(); if (ev.text) { const n = el("div", "compact-note", esc(ev.text)); n.id = "status-note"; messagesEl.appendChild(n); scrollDown(true); } break; }
     case "compaction": addCompaction(ev.text); break;
-    case "done": $("#status-note")?.remove(); state.cur = null; break;
+    case "done": $("#status-note")?.remove(); state.cur = null; markFinals(); break;
   }
 }
 const brief = (a) => { const v = a?.query ?? a?.name ?? a?.workflow ?? a?.path ?? a?.url ?? a?.class_type ?? a?.folder ?? ""; return typeof v === "string" ? v.slice(0, 70) : ""; };
@@ -181,7 +181,80 @@ function addUser(m) {
   const w = el("div", "msg user");
   if (m.attachments?.length) w.appendChild(mediaBlock(m.attachments.map((a) => ({ kind: a.kind, url: a.url, name: a.name }))));
   if (m.text) w.appendChild(el("div", "bubble", renderMarkdown(m.text)));
+  w.dataset.mid = m.id || ""; w._msg = m;
+  attachActions(w, "user", () => m.text || "");
   messagesEl.appendChild(w); scrollDown(true);
+}
+
+// ---- per-message actions: hover icons on desktop, long-press drop-down on mobile
+const ICON = {
+  copy: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
+  edit: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  check: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
+};
+async function copyText(t) {
+  try { await navigator.clipboard.writeText(t); }
+  catch { const a = document.createElement("textarea"); a.value = t; document.body.appendChild(a); a.select(); try { document.execCommand("copy"); } catch {} a.remove(); }
+}
+function editMessage(w) {
+  const m = w._msg; if (!m) return;
+  state.editFrom = m.id; state.pending = (m.attachments || []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, preview: a.kind === "image" ? a.url : null }));
+  renderPending(); const i = $("#input"); i.value = m.text || ""; autosize(); i.focus(); i.setSelectionRange(i.value.length, i.value.length);
+  document.body.classList.add("editing");
+}
+function actionList(w, kind, getText) {
+  const acts = [{ k: "copy", label: "Copy", run: (btn) => { copyText(getText()); if (btn) { btn.innerHTML = ICON.check; setTimeout(() => (btn.innerHTML = ICON.copy), 1200); } } }];
+  if (kind === "user") acts.push({ k: "edit", label: "Edit", run: () => editMessage(w) });
+  return acts;
+}
+function attachActions(w, kind, getText) {
+  const bar = el("div", "msg-actions");
+  actionList(w, kind, getText).forEach((a) => {
+    const b = el("button", "", ICON[a.k]); b.title = a.label; b.setAttribute("aria-label", a.label);
+    b.onclick = (e) => { e.stopPropagation(); a.run(b); };
+    bar.appendChild(b);
+  });
+  w.appendChild(bar);
+  // long press (touch) -> drop-down menu
+  let timer = 0, sx = 0, sy = 0;
+  const cancel = () => { clearTimeout(timer); timer = 0; };
+  w.addEventListener("touchstart", (e) => {
+    if (e.touches.length !== 1 || e.target.closest("a, video, audio, button, input")) return;
+    sx = e.touches[0].clientX; sy = e.touches[0].clientY;
+    timer = setTimeout(() => { timer = 0; navigator.vibrate?.(15); openMsgMenu(w, kind, getText, sx, sy); }, 500);
+  }, { passive: true });
+  w.addEventListener("touchmove", (e) => { if (timer && Math.hypot(e.touches[0].clientX - sx, e.touches[0].clientY - sy) > 10) cancel(); }, { passive: true });
+  w.addEventListener("touchend", cancel); w.addEventListener("touchcancel", cancel);
+  w.addEventListener("contextmenu", (e) => { if (matchMedia("(max-width: 760px)").matches) e.preventDefault(); });
+}
+function openMsgMenu(w, kind, getText, x, y) {
+  closeMsgMenu();
+  const m = el("div", "ctx-menu");
+  actionList(w, kind, getText).forEach((a) => {
+    const b = el("button", "", ICON[a.k] + `<span>${a.label}</span>`);
+    b.onclick = () => { closeMsgMenu(); a.run(null); };
+    m.appendChild(b);
+  });
+  document.body.appendChild(m);
+  const r = m.getBoundingClientRect();
+  m.style.left = Math.max(8, Math.min(x - r.width / 2, innerWidth - r.width - 8)) + "px";
+  m.style.top = Math.max(8, Math.min(y + 8, innerHeight - r.height - 8)) + "px";
+  setTimeout(() => document.addEventListener("pointerdown", closeMsgMenu, { once: true }), 0);
+}
+function closeMsgMenu() { document.querySelectorAll(".ctx-menu").forEach((n) => n.remove()); }
+// The final response of each turn (the last text bubble before the next user message) gets copy actions.
+function markFinals() {
+  messagesEl.querySelectorAll(".msg.assistant").forEach((w) => { w.classList.remove("final"); w.querySelector(":scope > .msg-actions")?.remove(); });
+  let last = null;
+  const flush = () => {
+    if (last && last.textContent.trim()) { last.classList.add("final"); attachActions(last, "assistant", () => last._raw || last.querySelector(".bubble").innerText); }
+    last = null;
+  };
+  for (const n of messagesEl.children) {
+    if (n.classList.contains("user")) flush();
+    else if (n.classList.contains("assistant") && n.querySelector(":scope > .bubble")) last = n;
+  }
+  flush();
 }
 
 // After opening a chat, stay at the bottom while lazy media loads and changes the layout height.
@@ -280,7 +353,7 @@ function replayPersisted(msgs) {
     else if (m.role === "tools_update") { state.cur = null; addToolsUpdate(m); }
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
-  state.cur = null;
+  state.cur = null; markFinals();
   messagesEl.querySelectorAll("video").forEach((v) => { v.pause(); });
   scrollDown(true);
 }
@@ -442,8 +515,14 @@ async function send() {
       state.cid = c.id; history.replaceState(null, "", `#${c.id}`);
     }
     const atts = state.pending.map((p) => p.id);
+    const editFrom = state.editFrom || 0;
+    if (editFrom) {
+      state.editFrom = 0; document.body.classList.remove("editing");
+      const from = messagesEl.querySelector(`.msg.user[data-mid="${editFrom}"]`);
+      for (let n = from; n;) { const nx = n.nextElementSibling; n.remove(); n = nx; }
+    }
     input.value = ""; autosize(); state.pending = []; renderPending();
-    await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts } });
+    await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts, ...(editFrom ? { edit_from: editFrom } : {}) } });
     setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
   } catch (e) { handleEvent({ type: "error", message: e.message }); }
 }
@@ -451,6 +530,7 @@ async function send() {
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
 $("#input").addEventListener("input", autosize);
 $("#input").addEventListener("keydown", (e) => { 
+  if (e.key === "Escape" && state.editFrom) { state.editFrom = 0; document.body.classList.remove("editing"); $("#input").value = ""; state.pending = []; renderPending(); autosize(); return; }
   if (e.key !== "Enter" || e.isComposing) return;
   if (matchMedia("(max-width: 760px)").matches) return;   // mobile: Enter always inserts a newline (use the send button)
   const enterSends = state.settings?.send_on_enter !== false;

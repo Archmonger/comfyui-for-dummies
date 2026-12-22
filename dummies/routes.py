@@ -160,6 +160,11 @@ def register(routes: web.RouteTableDef) -> None:
         text = (body.get("text") or "").strip()
         if not text and not body.get("attachments"):
             return _json({"error": "empty message"}, 400)
+        ef = body.get("edit_from")
+        if ef:  # editing an earlier user message: drop it and everything after it, then send the new version
+            if not any(m["id"] == int(ef) and m["role"] == "user" for m in store.get_messages(cid)):
+                return _json({"error": "message to edit not found"}, 404)
+            store.delete_messages_from(cid, int(ef))
         await agent.start_turn(cid, text, body.get("attachments") or [], _endpoint(body))
         return _json({"ok": True}, 202)
 
