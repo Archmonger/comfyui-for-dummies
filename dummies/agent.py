@@ -242,6 +242,8 @@ class RunState:
         self.finished = False
         self.task: asyncio.Task | None = None
         self.base_msg_id = 0
+        self.recent: list[str] = []   # signatures of the latest tool calls, for loop detection
+        self.fail_streak = 0          # consecutive failed tool calls
 
     async def emit(self, ev: dict[str, Any]) -> None:
         async with self.cond:
@@ -441,6 +443,9 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
             store.add_message(cid, "tool", {"tool_call_id": c["id"], "name": c["name"], "text": "(cancelled by user)", "is_error": True})
         store.add_message(cid, "error", {"text": "Stopped."})
         await rs.emit({"type": "error", "message": "Stopped."})
+    except LoopHalt as e:
+        store.add_message(cid, "error", {"text": str(e)})
+        await rs.emit({"type": "error", "message": str(e)})
     except LLMError as e:
         store.add_message(cid, "error", {"text": str(e)})
         await rs.emit({"type": "error", "message": str(e)})
@@ -456,6 +461,34 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
             store.set_mem_seen(cid, memories.snapshot())   # the model's own edits this turn are not "news" next turn
         reviewer.schedule(cid, ep)
         await rs.emit({"type": "done"})
+
+
+class LoopHalt(Exception):
+    """The model is stuck repeating itself or failing; stop the turn."""
+
+
+# (repeats of the same call within the last 12 calls, consecutive failures) -> escalating warnings
+_WARN = [
+    (3, 4, "Warning: you are repeating the same call or failing repeatedly. Re-read the error, change your approach (different parameters, a different tool, or look something up) instead of retrying the same thing."),
+    (5, 8, "STRONG WARNING: this is a loop. Do not make this call again unchanged. Stop, diagnose the root cause with a different tool (get_node_info, read_workflow, list_models, search), or tell the user what is blocking you and ask for direction."),
+    (8, 12, "FINAL WARNING: the run will be stopped automatically on the next repeat. Reply to the user now with what you tried, what failed, and what you need."),
+]
+_HALT = (10, 15)
+
+
+def _loop_check(rs: "RunState", c: dict[str, Any], failed: bool) -> str | None:
+    """Update loop counters for one finished tool call; returns warning text, raises LoopHalt when hopeless."""
+    sig = c["name"] + json.dumps(c.get("args"), sort_keys=True, default=str)
+    rs.recent = (rs.recent + [sig])[-12:]
+    rs.fail_streak = rs.fail_streak + 1 if failed else 0
+    reps = rs.recent.count(sig)
+    if reps >= _HALT[0] or rs.fail_streak >= _HALT[1]:
+        raise LoopHalt(f"Stopped automatically: {c['name']} was called {reps} times with the same arguments in the last 12 calls "
+                       f"and {rs.fail_streak} calls in a row failed. Tell me how you'd like to proceed, or say 'continue' to let it try again.")
+    for r, f, text in reversed(_WARN):
+        if reps >= r or rs.fail_streak >= f:
+            return f"[System {text} (same call x{reps}, {rs.fail_streak} failures in a row)]"
+    return None
 
 
 async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> None:
@@ -481,6 +514,14 @@ async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> Non
 
         traceback.print_exc()
         res = tools.err(f"Tool crashed: {type(e).__name__}: {e}")
+    halt = None
+    try:
+        warn = _loop_check(rs, c, res.is_error)
+        if warn:
+            res.text = f"{res.text}\n\n{warn}"
+    except LoopHalt as e:
+        halt = e
+        res.text = f"{res.text}\n\n[System: {e}]"
     body = {
         "tool_call_id": c["id"], "name": c["name"], "text": res.text, "is_error": res.is_error,
         "attach": res.attach, "display": res.display, "present": res.present, "seconds": round(time.time() - t0, 1),
@@ -493,3 +534,5 @@ async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> Non
             shown.append({"kind": "image", "url": tools.media_url(ref["path"]), "name": Path(ref["path"]).name})
     await rs.emit({"type": "tool_result", "id": c["id"], "message_id": mid, "text": res.text, "is_error": res.is_error,
                    "display": shown, "present": res.present, "seconds": body["seconds"]})
+    if halt:
+        raise halt
