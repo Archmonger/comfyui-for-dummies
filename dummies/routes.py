@@ -110,6 +110,8 @@ def register(routes: web.RouteTableDef) -> None:
         cid = request.match_info["cid"]
         if "pinned" in body:
             store.set_pinned(cid, bool(body["pinned"]))
+        if body.get("endpoint_id") and config.get_endpoint(body["endpoint_id"]):
+            store.set_endpoint(cid, body["endpoint_id"])
         if "archived" in body:
             store.set_archived(cid, bool(body["archived"]))
         if "title" in body:
@@ -154,8 +156,10 @@ def register(routes: web.RouteTableDef) -> None:
         store.delete_conversation(cid)
         return _json({"ok": True})
 
-    def _endpoint(body):
-        ep = config.get_endpoint(body.get("endpoint_id"))
+    def _endpoint(body, cid=None):
+        # Model choice is per chat: explicit request value, else the one this chat last used, else the default.
+        conv = store.get_conversation(cid) if cid else None
+        ep = config.get_endpoint(body.get("endpoint_id") or (conv or {}).get("endpoint_id"))
         if not ep or not ep["base_url"] or not ep["model"]:
             raise web.HTTPBadRequest(text=json.dumps({"error": "No model endpoint configured. Open Settings to add one."}),
                                      content_type="application/json")
@@ -177,7 +181,9 @@ def register(routes: web.RouteTableDef) -> None:
             if not any(m["id"] == int(ef) and m["role"] == "user" for m in store.get_messages(cid)):
                 return _json({"error": "message to edit not found"}, 404)
             store.delete_messages_from(cid, int(ef))
-        await agent.start_turn(cid, text, body.get("attachments") or [], _endpoint(body))
+        ep = _endpoint(body, cid)
+        store.set_endpoint(cid, ep["id"])
+        await agent.start_turn(cid, text, body.get("attachments") or [], ep)
         return _json({"ok": True}, 202)
 
     @routes.post("/simple/api/conversations/{cid}/regenerate")
@@ -186,7 +192,7 @@ def register(routes: web.RouteTableDef) -> None:
         if agent.is_running(cid):
             return _json({"error": "busy"}, 409)
         try:
-            await agent.start_regenerate(cid, _endpoint(await request.json() if request.can_read_body else {}))
+            await agent.start_regenerate(cid, _endpoint(await request.json() if request.can_read_body else {}, cid))
         except ValueError as e:
             return _json({"error": str(e)}, 400)
         return _json({"ok": True}, 202)

@@ -100,6 +100,11 @@ def get_conversation(cid: str) -> dict[str, Any] | None:
     return dict(r) if r else None
 
 
+def set_endpoint(cid: str, endpoint_id: str | None) -> None:
+    with _db() as db:
+        db.execute("UPDATE conversations SET endpoint_id=? WHERE id=?", (endpoint_id, cid))
+
+
 def list_conversations() -> list[dict[str, Any]]:
     rows = _db().execute("SELECT * FROM conversations ORDER BY updated DESC").fetchall()
     return [dict(r) for r in rows]

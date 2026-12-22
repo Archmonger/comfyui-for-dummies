@@ -482,6 +482,8 @@ async function openConv(id) {
   const c = await api(`/conversations/${id}`);
   state.reviewSig = undefined; state.cid = id; loadDraft(id); setTitle(c.title); history.replaceState(null, "", `#${id}`);
   setMetrics(null);
+  const sel = $("#endpoint-select");   // each chat remembers its own model
+  if (c.endpoint_id && sel.value !== c.endpoint_id && [...sel.options].some((o) => o.value === c.endpoint_id)) { sel.value = c.endpoint_id; sel._dd?.sync(); }
   replayPersisted(c.messages);
   pinBottom();
   setRunning(c.running);
@@ -595,7 +597,7 @@ async function send() {
     }
     input.value = ""; autosize(); state.pending = []; renderPending();
     if (isMobile()) setComposerOpen(false);
-    await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts, ...(editFrom ? { edit_from: editFrom } : {}) } });
+    await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts, endpoint_id: $("#endpoint-select").value, ...(editFrom ? { edit_from: editFrom } : {}) } });
     setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
   } catch (e) { handleEvent({ type: "error", message: e.message }); }
 }
@@ -735,7 +737,9 @@ function applyDefaultModel() {
   sel.value = d; sel._dd?.sync(); state.settings.active_endpoint = d; setMetrics(null);
 }
 $("#endpoint-select").onchange = async (e) => {
-  state.settings.active_endpoint = e.target.value; setMetrics(state.lastUsage); await api("/settings", { method: "PUT", body: state.settings });
+  state.settings.active_endpoint = e.target.value; setMetrics(state.lastUsage);
+  if (state.cid) api(`/conversations/${state.cid}`, { method: "PATCH", body: { endpoint_id: e.target.value } }).catch(() => {});
+  await api("/settings", { method: "PUT", body: state.settings });   // also the model new chats start on (unless a default is set)
 };
 
 function openSettings() {
