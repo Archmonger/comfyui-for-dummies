@@ -735,6 +735,265 @@ async def t_view_video(ctx, a):
     return ToolResult(f"{head}\n{len(frames)} frames attached below at: {', '.join(labels)}.", attach=attach)
 
 
+# ================================================================ image editing
+_ISRC = {"type": "string", "description": "Image to edit: an output ref like 'output:pic.png', an attachment name, a path or a URL."}
+_INAME = {"type": "string", "description": "Name for the new file. Its extension picks the format (.png, .jpg, .webp); default keeps the source format."}
+_IMG_FMT = {".png": "PNG", ".jpg": "JPEG", ".jpeg": "JPEG", ".webp": "WEBP"}
+_MAX_SIDE = 16384
+
+
+def _color(c: Any, alpha: bool):
+    """A fill colour ('white', '#202020', 'transparent') in the image's mode."""
+    from PIL import ImageColor
+
+    c = (c or "").strip() or ("transparent" if alpha else "white")
+    if c.lower() == "transparent":
+        return (0, 0, 0, 0)
+    return ImageColor.getcolor(c, "RGBA")
+
+
+def _load_image(p: Path):
+    from PIL import Image, ImageOps
+
+    im = Image.open(p)
+    im = ImageOps.exif_transpose(im)   # bake in camera rotation so pixel coordinates match what is seen
+    return im.convert("RGBA" if (im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info) else "RGB")
+
+
+def _save_image(im, src: Path, filename: str | None, suffix: str, quality: Any = None) -> Path:
+    if max(im.size) > _MAX_SIDE or min(im.size) < 1:
+        raise ValueError(f"the result would be {im.size[0]}x{im.size[1]}; sides must be 1-{_MAX_SIDE}px")
+    ext = Path(filename).suffix.lower() if filename else ""
+    if ext not in _IMG_FMT:
+        ext = src.suffix.lower() if src.suffix.lower() in _IMG_FMT else ".png"
+    if _IMG_FMT[ext] == "JPEG" and im.mode == "RGBA":   # JPEG has no transparency: flatten onto white
+        from PIL import Image
+
+        bg = Image.new("RGB", im.size, "white")
+        bg.paste(im, mask=im.getchannel("A"))
+        im = bg
+    dest = _edit_dest(Path(filename).stem if filename else f"{src.stem}_{suffix}", ext)
+    kw = {"quality": media.clamp_quality(quality, 95)} if _IMG_FMT[ext] in ("JPEG", "WEBP") else {}
+    im.save(dest, _IMG_FMT[ext], **kw)
+    return dest
+
+
+async def _image_edit(ctx: ToolContext, a: dict[str, Any], suffix: str, fn, what: str) -> ToolResult:
+    """Open a["path"], apply fn(image) -> (image, note) off the event loop, save a new file and report it."""
+    try:
+        p = await resolve_media_arg(ctx, (a.get("path") or "").strip(), ".png")
+
+        def work():
+            im = _load_image(p)
+            out, note = fn(im)
+            return im.size, out.size, note, _save_image(out, p, a.get("filename"), suffix, a.get("quality"))
+
+        before, after, note, dest = await asyncio.to_thread(work)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not {what} the image: {e}")
+    return _image_result(dest, f"{note} {p.name} ({before[0]}x{before[1]}) -> {after[0]}x{after[1]}:")
+
+
+def _image_result(dest: Path, head: str) -> ToolResult:
+    ref = ref_for_path(dest) or str(dest)
+    text = (f"{head}\n- {ref}  ({dest.stat().st_size} bytes)\nSaved in the output folder and attached below so you can check it. "
+            "Use display_result to show it to the user, or copy_to_input to feed it into a workflow.")
+    return ToolResult(text, attach=[{"kind": "image", "path": str(dest)}],
+                      display=[{"kind": "image", "url": media_url(ref), "name": dest.name, "ref": ref}])
+
+
+@tool("crop_image",
+      "Cut a rectangle out of an image and save it as a new image. box is [x0, y0, x1, y1] measured from the top-left: fractions 0-1 of the width/height "
+      "(e.g. [0, 0, 0.5, 1] = left half), or pixels when any value is above 1. The original is untouched.",
+      {"path": _ISRC, "box": {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4}, "filename": _INAME}, ["path", "box"])
+async def t_crop_image(ctx, a):
+    def fn(im):
+        v = media.parse_crop(a.get("box"))
+        if not v:
+            raise ValueError("box must be [x0, y0, x1, y1]")
+        w, h = im.size
+        if max(v) <= 1:
+            v = [v[0] * w, v[1] * h, v[2] * w, v[3] * h]
+        x0, y0, x1, y1 = (round(n) for n in v)
+        x0, y0, x1, y1 = max(0, x0), max(0, y0), min(w, x1), min(h, y1)
+        if x1 <= x0 or y1 <= y0:
+            raise ValueError(f"the box is empty or outside the {w}x{h} image")
+        return im.crop((x0, y0, x1, y1)), f"Cropped to pixels [{x0}, {y0}, {x1}, {y1}]."
+    return await _image_edit(ctx, a, "crop", fn, "crop")
+
+
+@tool("resize_image",
+      "Scale an image to a new size and save it as a new image. Give width and/or height in pixels (one alone keeps the proportions), or scale (e.g. 0.5, 2). "
+      "With both width and height, fit decides what happens when the shape differs: 'contain' fits inside without distortion (result may be smaller on one side), "
+      "'cover' fills the size and crops the overflow from the centre, 'pad' fits inside and fills the rest with pad_color, 'stretch' distorts. Default 'contain'.",
+      {"path": _ISRC, "width": {"type": "integer"}, "height": {"type": "integer"}, "scale": {"type": "number"},
+       "fit": {"type": "string", "enum": ["contain", "cover", "pad", "stretch"]},
+       "pad_color": {"type": "string", "description": "For fit 'pad': a colour name, '#rrggbb' or 'transparent'. Default white."},
+       "multiple_of": {"type": "integer", "description": "Round the final width and height down to a multiple of this (e.g. 16 for models that need it)."},
+       "filename": _INAME}, ["path"])
+async def t_resize_image(ctx, a):
+    def fn(im):
+        from PIL import Image, ImageOps
+
+        w, h = im.size
+        tw, th, sc = a.get("width"), a.get("height"), a.get("scale")
+        fit = a.get("fit") or "contain"
+        if sc and not (tw or th):
+            tw, th, fit = round(w * float(sc)), round(h * float(sc)), "stretch"
+        elif tw and not th:
+            th, fit = round(h * int(tw) / w), "stretch"
+        elif th and not tw:
+            tw, fit = round(w * int(th) / h), "stretch"
+        elif not (tw and th):
+            raise ValueError("give width, height or scale")
+        tw, th = int(tw), int(th)
+        m = int(a.get("multiple_of") or 1)
+        if m > 1:
+            tw, th = max(m, tw - tw % m), max(m, th - th % m)
+        if not (1 <= tw <= _MAX_SIDE and 1 <= th <= _MAX_SIDE):
+            raise ValueError(f"target size {tw}x{th} is out of range (1-{_MAX_SIDE}px per side)")
+        R = Image.LANCZOS
+        if fit == "stretch":
+            out = im.resize((tw, th), R)
+        elif fit == "cover":
+            out = ImageOps.fit(im, (tw, th), R)
+        elif fit == "pad":
+            col = _color(a.get("pad_color"), im.mode == "RGBA")
+            if col[3] < 255:
+                im = im.convert("RGBA")
+            out = ImageOps.pad(im, (tw, th), R, color=col if im.mode == "RGBA" else col[:3])
+        else:
+            out = ImageOps.contain(im, (tw, th), R)
+        return out, f"Resized ({fit})."
+    return await _image_edit(ctx, a, "resized", fn, "resize")
+
+
+@tool("rotate_image",
+      "Rotate and/or mirror an image and save it as a new image. degrees turns it clockwise (90, 180, 270 are lossless; other angles enlarge the canvas and fill the corners with fill_color). "
+      "flip mirrors it: 'horizontal' swaps left and right, 'vertical' swaps top and bottom. The flip is applied before the rotation.",
+      {"path": _ISRC, "degrees": {"type": "number"}, "flip": {"type": "string", "enum": ["horizontal", "vertical"]},
+       "fill_color": {"type": "string", "description": "Corner fill for angles that are not a multiple of 90: a colour name, '#rrggbb' or 'transparent'. Default white."},
+       "filename": _INAME}, ["path"])
+async def t_rotate_image(ctx, a):
+    def fn(im):
+        from PIL import Image
+
+        deg, flip = float(a.get("degrees") or 0) % 360, a.get("flip")
+        if not deg and not flip:
+            raise ValueError("give degrees and/or flip")
+        if flip:
+            im = im.transpose(Image.FLIP_LEFT_RIGHT if flip == "horizontal" else Image.FLIP_TOP_BOTTOM)
+        if deg in (90, 180, 270):   # PIL's transpose constants are counter-clockwise
+            im = im.transpose({90: Image.ROTATE_270, 180: Image.ROTATE_180, 270: Image.ROTATE_90}[deg])
+        elif deg:
+            col = _color(a.get("fill_color"), im.mode == "RGBA")
+            if col[3] < 255:
+                im = im.convert("RGBA")
+            im = im.rotate(-deg, resample=Image.BICUBIC, expand=True, fillcolor=col if im.mode == "RGBA" else col[:3])
+        return im, "Edited (" + ", ".join(x for x in (f"flipped {flip}" if flip else "", f"rotated {deg:g}° clockwise" if deg else "") if x) + ")."
+    return await _image_edit(ctx, a, "rotated", fn, "rotate")
+
+
+@tool("pad_image",
+      "Add empty space around an image (extend the canvas) and save it as a new image, e.g. to make room for outpainting or to reach an exact size. "
+      "Give pixels to add per side, or a target width/height to centre the image on. The picture itself is not scaled.",
+      {"path": _ISRC, "left": {"type": "integer"}, "right": {"type": "integer"}, "top": {"type": "integer"}, "bottom": {"type": "integer"},
+       "width": {"type": "integer", "description": "Target canvas width (image centred); used instead of left/right."},
+       "height": {"type": "integer", "description": "Target canvas height (image centred); used instead of top/bottom."},
+       "color": {"type": "string", "description": "Fill: a colour name, '#rrggbb' or 'transparent'. Default white (transparent for images that already have transparency)."},
+       "filename": _INAME}, ["path"])
+async def t_pad_image(ctx, a):
+    def fn(im):
+        from PIL import Image
+
+        w, h = im.size
+        l, r, t, b = (max(0, int(a.get(k) or 0)) for k in ("left", "right", "top", "bottom"))
+        if a.get("width"):
+            if int(a["width"]) < w:
+                raise ValueError(f"target width {a['width']} is smaller than the image ({w}); use crop_image or resize_image")
+            l = (int(a["width"]) - w) // 2
+            r = int(a["width"]) - w - l
+        if a.get("height"):
+            if int(a["height"]) < h:
+                raise ValueError(f"target height {a['height']} is smaller than the image ({h}); use crop_image or resize_image")
+            t = (int(a["height"]) - h) // 2
+            b = int(a["height"]) - h - t
+        if not (l or r or t or b):
+            raise ValueError("nothing to add: give left/right/top/bottom or a larger width/height")
+        if w + l + r > _MAX_SIDE or h + t + b > _MAX_SIDE:
+            raise ValueError(f"the result would exceed {_MAX_SIDE}px")
+        col = _color(a.get("color"), im.mode == "RGBA")
+        if col[3] < 255:
+            im = im.convert("RGBA")
+        out = Image.new(im.mode, (w + l + r, h + t + b), col if im.mode == "RGBA" else col[:3])
+        out.paste(im, (l, t))
+        return out, f"Padded (left {l}, right {r}, top {t}, bottom {b}); the original sits at pixels [{l}, {t}, {l + w}, {t + h}]."
+    return await _image_edit(ctx, a, "padded", fn, "pad")
+
+
+@tool("join_images",
+      "Combine two or more images into one, side by side or stacked (e.g. a before/after comparison or a reference sheet). "
+      "Images are scaled to the same height (horizontal) or width (vertical) as the first one, without distortion.",
+      {"paths": {"type": "array", "items": {"type": "string"}, "description": "Images in order (refs, attachment names, paths or URLs)."},
+       "direction": {"type": "string", "enum": ["horizontal", "vertical"], "description": "Default horizontal (left to right)."},
+       "gap": {"type": "integer", "description": "Pixels of space between images (default 0)."},
+       "color": {"type": "string", "description": "Gap colour: a colour name, '#rrggbb' or 'transparent'. Default white."},
+       "filename": _INAME}, ["paths"])
+async def t_join_images(ctx, a):
+    try:
+        refs = [r for r in a.get("paths") or [] if r]
+        if len(refs) < 2:
+            return err("Give at least two images to join.")
+        if len(refs) > 30:
+            return err("Too many images at once (max 30).")
+        srcs = [await resolve_media_arg(ctx, r.strip(), ".png") for r in refs]
+
+        def work():
+            from PIL import Image
+
+            ims = [_load_image(p) for p in srcs]
+            horiz, gap = (a.get("direction") or "horizontal") != "vertical", max(0, int(a.get("gap") or 0))
+            w0, h0 = ims[0].size
+            ims = [im if (im.size[1] == h0 if horiz else im.size[0] == w0) else
+                   im.resize((max(1, round(im.size[0] * h0 / im.size[1])), h0) if horiz else (w0, max(1, round(im.size[1] * w0 / im.size[0]))), Image.LANCZOS)
+                   for im in ims]
+            alpha = any(im.mode == "RGBA" for im in ims)
+            col = _color(a.get("color"), False)
+            alpha = alpha or col[3] < 255
+            long_ = sum(im.size[0 if horiz else 1] for im in ims) + gap * (len(ims) - 1)
+            size = (long_, h0) if horiz else (w0, long_)
+            if max(size) > _MAX_SIDE:
+                raise ValueError(f"the result would be {size[0]}x{size[1]}; the limit is {_MAX_SIDE}px per side. Resize the images first.")
+            out, pos = Image.new("RGBA" if alpha else "RGB", size, col if alpha else col[:3]), 0
+            for im in ims:
+                out.paste(im.convert(out.mode), (pos, 0) if horiz else (0, pos))
+                pos += im.size[0 if horiz else 1] + gap
+            return out.size, _save_image(out, srcs[0], a.get("filename"), "joined", a.get("quality"))
+
+        size, dest = await asyncio.to_thread(work)
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not join the images: {e}")
+    return _image_result(dest, f"Joined {len(srcs)} images into {size[0]}x{size[1]}:")
+
+
+@tool("convert_image",
+      "Save an image in another format (png, jpg or webp) as a new file, optionally with a quality setting to make it smaller. "
+      "JPG has no transparency, so transparent areas become white.",
+      {"path": _ISRC, "format": {"type": "string", "enum": ["png", "jpg", "webp"]},
+       "quality": {"type": "integer", "description": "1-100 for jpg/webp (default 95). Lower is smaller and blurrier."}, "filename": {"type": "string"}}, ["path", "format"])
+async def t_convert_image(ctx, a):
+    fmt = (a.get("format") or "").lower().lstrip(".")
+    fmt = "jpg" if fmt == "jpeg" else fmt
+    if fmt not in ("png", "jpg", "webp"):
+        return err("format must be png, jpg or webp.")
+    stem = Path(a["filename"]).stem if a.get("filename") else Path((a.get("path") or "image").split(":")[-1]).stem
+    return await _image_edit(ctx, {**a, "filename": f"{stem}.{fmt}"}, "converted", lambda im: (im, f"Converted to {fmt}."), "convert")
+
+
 # ================================================================ video editing
 _SRC = {"type": "string", "description": "Video to edit: an output ref like 'output:clip.mp4', an attachment name, or a path."}
 
