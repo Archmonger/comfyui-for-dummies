@@ -8,7 +8,7 @@ import time
 from pathlib import Path
 from typing import Any
 
-from . import media, memories, reviewer, store, titles, tools
+from . import hardware, media, memories, reviewer, store, titles, tools
 from .config import get_endpoint, load_settings
 from .llm import LLMError, stream_completion, with_limits
 
@@ -191,7 +191,7 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any], conv_id: st
         mem_on = s.get("memories_enabled", True)
         system = (SYSTEM_PROMPT + (f"\n\nUser's standing instructions:\n{extra}" if extra else "")
                   + ("\n\nKeep a running guess as to the user's technical abilities within memory (add or edit a short memory about it as you learn more), and adapt to it." if mem_on else "")
-                  + memories.prompt_block())
+                  + hardware.prompt_block() + memories.prompt_block())
         if summary:
             system += "\n\nSummary of the earlier part of this conversation (older messages were compacted to save context):\n" + summary["text"]
         store.set_sys(conv_id, sid, system)
