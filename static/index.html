@@ -62,7 +62,12 @@
           </div>
         </div>
       </section>
-      <section id="gallery" hidden><header><h2 id="gal-h"></h2></header><div id="gal-grid"></div><nav id="gal-pager" hidden></nav></section>
+      <section id="gallery" hidden><header><h2 id="gal-h"></h2>
+        <div id="gal-tools">
+          <input id="gal-q" type="search" placeholder="Filter by name…" autocomplete="off">
+          <select id="gal-sort" title="Sort"><option value="new">Newest first</option><option value="old">Oldest first</option><option value="name">Name A–Z</option><option value="name_desc">Name Z–A</option><option value="big">Largest first</option><option value="small">Smallest first</option></select>
+          <select id="gal-age" title="Age"><option value="0">Any time</option><option value="1">Last 24 hours</option><option value="7">Last 7 days</option><option value="30">Last 30 days</option><option value="365">Last year</option></select>
+        </div></header><div id="gal-grid"></div><nav id="gal-pager" hidden></nav></section>
       <footer id="composer-wrap">
         <div id="attach-preview"></div>
         <div id="composer">
@@ -95,19 +100,20 @@
         <nav id="set-nav">
           <button type="button" data-sec="models" class="active">Models</button>
           <button type="button" data-sec="behavior">Assistant</button>
+          <button type="button" data-sec="memories">Memories</button>
           <button type="button" data-sec="auto">Automation</button>
           <button type="button" data-sec="interface">Interface</button>
-          <button type="button" data-sec="library">Library</button>
           <button type="button" data-sec="security">Security</button>
-          <button type="button" data-sec="memories">Memories</button>
         </nav>
         <div id="set-body">
           <section data-sec="models">
             <div class="ep-wrap"><div id="ep-tabs"></div><div id="ep-editor"></div></div>
           </section>
           <section data-sec="behavior" hidden>
+            <h4 class="set-group">Instructions</h4>
             <label class="field">Standing instructions (added to every chat)
               <textarea id="set-extra" rows="4" placeholder="e.g. I prefer photorealistic styles. Keep videos under 5 seconds."></textarea></label>
+            <h4 class="set-group">Long conversations<small>When a chat nears the model's context window, older messages are folded into a summary so it can keep going.</small></h4>
             <div class="row">
               <label class="field">Compaction retains this many recent messages <input id="set-keep" type="number" min="2" max="200"></label>
               <label class="field">Auto-compact at (% of context window) <input id="set-compact" type="number" min="30" max="95"></label>
@@ -122,12 +128,17 @@
             </div>
           </section>
           <section data-sec="interface" hidden>
+            <h4 class="set-group">Chat</h4>
             <label class="field check"><input type="checkbox" id="set-enter"> <span>Press Enter to send<small>Off: Enter adds a new line, Ctrl/Cmd+Enter sends.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-embed"> <span>Keep tool results inside their collapsed tool details<small>Images/videos from run_workflow, view_image, etc. stay in the tool region. Results the assistant presents with display_result always appear in the chat.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-wide"> <span>Wide chat interface<small>Removes the maximum width of the chat area so messages and the input fill the window.</small></span></label>
-            <label class="field check"><input type="checkbox" id="set-notify"> <span>Show notification on chat completion<small>Shows a browser notification such as "Done: chat name" when the assistant finishes its turn. Your browser will ask for permission.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-exp-tools"> <span>Expand tool calls by default</span></label>
             <label class="field check"><input type="checkbox" id="set-exp-think"> <span>Expand the assistant's thinking by default</span></label>
+            <h4 class="set-group">Notifications</h4>
+            <label class="field check"><input type="checkbox" id="set-notify"> <span>Show notification on chat completion<small>Shows a browser notification such as "Done: chat name" when the assistant finishes its turn. Your browser will ask for permission.</small></span></label>
+            <p class="muted" id="notify-note" hidden></p>
+            <h4 class="set-group">Library</h4>
+            <label class="field">Max items shown per library page <input id="set-gal" type="number" min="5" max="500" step="5"></label>
           </section>
           <section data-sec="security" hidden>
             <p class="muted" id="sec-note"></p>
@@ -140,16 +151,15 @@
           </section>
           <section data-sec="memories" hidden>
             <label class="field check"><input type="checkbox" id="set-mem-on"> <span>Enable memories<small>When off, the assistant can't save notes and saved ones are not shown to it. Existing notes are kept.</small></span></label>
+            <h4 class="set-group">Saved notes</h4>
+            <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
+            <div id="mem-list"></div>
+            <h4 class="set-group">Automatic review<small>A second pass over finished chats that saves lessons and preferences for you.</small></h4>
             <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chat for memories<small>After the idle delay below, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
             <label class="field">Reviewer model <select id="set-rev-ep"></select></label>
             <label class="field">Reviewer sees <select id="set-rev-ctx"><option value="snippet">A condensed snippet of the chat</option><option value="full">The full conversation (reuses the server's prompt cache)</option></select></label>
             <label class="field">Reviewer idle delay (seconds) <input id="set-rev-idle" type="number" min="5" max="3600" step="5"></label>
             <label class="field">Reviewer timeout (seconds) <input id="set-rev-timeout" type="number" min="10" max="900" step="10"></label>
-            <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
-            <div id="mem-list"></div>
-          </section>
-          <section data-sec="library" hidden>
-            <label class="field">Max items shown per library page <input id="set-gal" type="number" min="5" max="500" step="5"></label>
           </section>
         </div>
       </div>

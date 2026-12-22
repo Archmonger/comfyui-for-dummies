@@ -14,6 +14,7 @@ SECRET_MASK = "********"
 DEFAULT_SETTINGS: dict[str, Any] = {
     "endpoints": [],
     "active_endpoint": None,
+    "default_endpoint": None,   # model preselected for new chats (None = keep the last one used)
     "compact_threshold": 80,
     "compact_keep": 15,
     "embed_in_tools": True,
@@ -141,6 +142,8 @@ def save_settings(new: dict[str, Any]) -> dict[str, Any]:
         out["hf_token"] = old.get("hf_token", "")
     out["endpoints"] = endpoints
     ids = {e["id"] for e in endpoints}
+    if out.get("default_endpoint") not in ids:
+        out["default_endpoint"] = None
     if out.get("active_endpoint") not in ids:
         out["active_endpoint"] = endpoints[0]["id"] if endpoints else None
     with _lock:

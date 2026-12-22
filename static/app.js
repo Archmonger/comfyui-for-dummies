@@ -20,11 +20,20 @@ function scrollDown(force) {
   if (force || near) messagesEl.scrollTop = messagesEl.scrollHeight;
 }
 
+const MENU_ICON = '<svg viewBox="0 0 24 24" width="16" height="16" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round"><path d="M4 7h16M4 12h16M4 17h16"/></svg>';
+const dlUrl = (u) => u + (u.includes("?") ? "&" : "?") + "download=1";
+function fileNameOf(m) { return (m.name || decodeURIComponent((m.url.split("ref=")[1] || "file").split("%3A").pop())).split("/").pop() || "file"; }
+function downloadMedia(m) { const a = el("a"); a.href = dlUrl(m.url); a.download = fileNameOf(m); document.body.appendChild(a); a.click(); a.remove(); }
 function mediaNode(m) {
-  if (m.kind === "image") { const i = el("img"); i.src = m.url; i.loading = "lazy"; i.alt = m.name || ""; i.onclick = () => openLightbox(m.url, i); return i; }
-  if (m.kind === "video") { const v = el("video"); v.src = m.url; v.controls = true; v.loop = true; v.preload = "metadata"; return v; }
-  if (m.kind === "audio") { const a = el("audio"); a.src = m.url; a.controls = true; return a; }
-  const a = el("a", "filechip", `📄 ${esc(m.name || "file")}`); a.href = m.url; a.target = "_blank"; return a;
+  const w = el("div", "mwrap " + (["image", "video", "audio"].includes(m.kind) ? m.kind : "file"));
+  if (m.kind === "image") { const i = el("img"); i.src = m.url; i.loading = "lazy"; i.alt = m.name || ""; i.onclick = () => openLightbox(m.url, i); w.appendChild(i); }
+  else if (m.kind === "video") { const v = el("video"); v.src = m.url; v.controls = true; v.loop = true; v.preload = "metadata"; w.appendChild(v); }
+  else if (m.kind === "audio") { const a = el("audio"); a.src = m.url; a.controls = true; w.appendChild(a); }
+  else { const a = el("a", "filechip", `📄 ${esc(m.name || "file")}`); a.href = dlUrl(m.url); a.download = fileNameOf(m); w.appendChild(a); return w; }
+  const b = el("button", "mmenu", MENU_ICON); b.type = "button"; b.title = "Download or open"; b.setAttribute("aria-label", "Media menu");
+  b.onclick = (e) => { e.stopPropagation(); showMenu(b, [{ value: "dl", label: "Download" }, { value: "open", label: "Open in new tab" }], null, (v) => { if (v === "dl") downloadMedia(m); else window.open(m.url, "_blank", "noopener"); }); };
+  w.appendChild(b);
+  return w;
 }
 function mediaBlock(items) {
   const d = el("div", "media");
@@ -461,7 +470,7 @@ function newChat() {
   saveDraft();
   showView("chat");
   state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
-  messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null);
+  messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null); applyDefaultModel();
   setTitle(""); history.replaceState(null, "", location.pathname);
   loadDraft(null); refreshList(); $("#input").focus();
 }
@@ -522,15 +531,37 @@ async function streamRun(cid, from) {
     if (finished && state.settings?.notify_done) notifyDone(cid);
   }
 }
-function notifyDone(cid) {
-  if (!("Notification" in window) || Notification.permission !== "granted") return;
+// Browsers only allow system notifications on HTTPS (or localhost) pages. Everywhere else we fall back to flagging the tab title.
+const canNotify = () => window.isSecureContext && "Notification" in window;
+let baseTitle = null;
+function flagTitle(text) {
+  if (!document.hidden) return;
+  baseTitle = baseTitle ?? document.title; document.title = "✅ " + text;
+  const clear = () => { if (baseTitle !== null) document.title = baseTitle; baseTitle = null; document.removeEventListener("visibilitychange", clear); };
+  document.addEventListener("visibilitychange", clear);
+}
+async function notifyDone(cid) {
   const c = state.convs.find((x) => x.id === cid);
+  const title = `Done: ${c?.title || "chat"}`;
+  flagTitle(title);
+  if (!canNotify() || Notification.permission !== "granted") return;
+  const opts = { icon: "/simple/static/icon-192.png", tag: "fd-done-" + cid, data: { cid } };
   try {
-    const n = new Notification(`Done: ${c?.title || "chat"}`, { icon: "/simple/static/favicon.ico", tag: "fd-done-" + cid });
+    const reg = await navigator.serviceWorker?.getRegistration("/simple/");   // required on Android/Chrome, where `new Notification` is not allowed
+    if (reg) { await reg.showNotification(title, opts); return; }
+    const n = new Notification(title, opts);
     n.onclick = () => { window.focus(); if (state.cid !== cid) openConv(cid); n.close(); };
   } catch {}
 }
-$("#set-notify").onchange = (e) => { if (e.target.checked && "Notification" in window && Notification.permission === "default") Notification.requestPermission(); };
+function updateNotifyNote() {
+  const n = $("#notify-note"); if (!n) return;
+  const msg = !("Notification" in window) ? "This browser does not support notifications. The tab title will show ✅ when a chat finishes while you are on another tab."
+    : !window.isSecureContext ? "Your browser only allows notifications on HTTPS pages (or localhost). This page is plain HTTP, so system notifications are blocked here; the tab title will show ✅ when a chat finishes while you are on another tab. Open ComfyUI through HTTPS (for example a reverse proxy or Tailscale) to get real notifications."
+    : Notification.permission === "denied" ? "Notifications are blocked for this site in your browser settings. Allow them there, then reload."
+    : Notification.permission === "default" ? "Your browser will ask for permission when you turn this on." : "";
+  n.textContent = msg; n.hidden = !msg;
+}
+$("#set-notify").onchange = async (e) => { if (e.target.checked && canNotify() && Notification.permission === "default") await Notification.requestPermission(); updateNotifyNote(); };
 
 // ------------------------------------------------------------------ sending
 async function send() {
@@ -688,6 +719,12 @@ async function loadSettings() {
   if (!state.settings.endpoints.length) sel.appendChild(new Option("No model configured", ""));
   enhanceSelect(sel);
 }
+// New chats start on the model marked "default for new chats" (if any); the last-used model is kept otherwise.
+function applyDefaultModel() {
+  const d = state.settings?.default_endpoint, sel = $("#endpoint-select");
+  if (!d || sel.value === d || ![...sel.options].some((o) => o.value === d)) return;
+  sel.value = d; sel._dd?.sync(); state.settings.active_endpoint = d; setMetrics(null);
+}
 $("#endpoint-select").onchange = async (e) => {
   state.settings.active_endpoint = e.target.value; setMetrics(state.lastUsage); await api("/settings", { method: "PUT", body: state.settings });
 };
@@ -704,6 +741,7 @@ function openSettings() {
   $("#set-rev-ep").value = draft.memory_reviewer_endpoint || "";
   $("#set-mem-on").checked = draft.memories_enabled !== false; $("#set-hf-allow").checked = draft.allow_hf_downloads !== false; $("#set-del-wf").checked = !!draft.allow_delete_workflows; $("#set-del-model").checked = !!draft.allow_delete_models; $("#set-web-allow").checked = draft.allow_web_search !== false; $("#set-url-allow").checked = draft.allow_url_downloads !== false; $("#set-hf-token").value = draft.hf_token || ""; $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
   $("#set-gal").value = draft.gallery_page_size ?? 25;
+  updateNotifyNote();
   const secEd = !!draft.security_editable;
   ["set-hf-allow", "set-url-allow", "set-del-model", "set-del-wf", "set-web-allow"].forEach((i) => { $("#" + i).disabled = !secEd; });
   $("#sec-note").innerHTML = secEd ? "Security switches can be changed here because the server was started with <code>DUMMIES_GUI_ALLOW_SECURITY_CHANGES</code>."
@@ -721,7 +759,7 @@ $("#settings-cancel").onclick = () => $("#settings-dialog").close();
 
 function renderEndpoints() {
   const tabs = $("#ep-tabs"); tabs.innerHTML = "";
-  draft.endpoints.forEach((e, i) => { const b = el("button", "ep-tab" + (i === epIndex ? " active" : ""), esc(e.name || "Endpoint")); b.type = "button"; b.onclick = () => { epIndex = i; renderEndpoints(); }; tabs.appendChild(b); });
+  draft.endpoints.forEach((e, i) => { const b = el("button", "ep-tab" + (i === epIndex ? " active" : ""), esc(e.name || "Endpoint") + (draft.default_endpoint === e.id ? " ★" : "")); b.type = "button"; b.onclick = () => { epIndex = i; renderEndpoints(); }; tabs.appendChild(b); });
   const add = el("button", "ep-tab", "＋ Add"); add.type = "button"; add.onclick = () => { draft.endpoints.push(blankEndpoint()); epIndex = draft.endpoints.length - 1; renderEndpoints(); }; tabs.appendChild(add);
   const e = draft.endpoints[epIndex]; const box = $("#ep-editor"); box.innerHTML = "";
   const hints = { openai_chat: "e.g. https://api.openai.com/v1  (…/chat/completions is added)", openai_responses: "e.g. https://api.openai.com/v1  (…/responses is added)", anthropic: "e.g. https://api.anthropic.com  (…/v1/messages is added)" };
@@ -736,12 +774,14 @@ function renderEndpoints() {
     <div class="row"><label class="field">Reasoning effort (optional) <input data-k="reasoning_effort" list="effort-list" value="${esc(e.reasoning_effort)}"><datalist id="effort-list">${EFFORTS.map((x) => `<option value="${x}">`).join("")}</datalist></label>
       <div style="flex:1;padding-top:18px"><label class="field check"><input type="checkbox" data-k="supports_images" ${e.supports_images ? "checked" : ""}> Model can see images</label>
       <label class="field check"><input type="checkbox" data-k="supports_video" ${e.supports_video ? "checked" : ""}> Model accepts native video</label></div></div>
+    <label class="field check"><input type="checkbox" data-k="__default" ${draft.default_endpoint === e.id ? "checked" : ""}> <span>Use as the default for new chats<small>Only one model can be the default. Other chats keep the model they were last using.</small></span></label>
     ${draft.endpoints.length > 1 ? '<button type="button" class="btn-danger" id="del-ep">Remove this endpoint</button>' : ""}</div>`;
   $("[data-k=api_format]", box).value = e.api_format;
   enhanceSelect($("[data-k=api_format]", box));
   enhanceCombo($("[data-k=model]", box), () => (draft._models || []).map((m) => m.id));
   enhanceCombo($("[data-k=reasoning_effort]", box), () => EFFORTS);
   box.querySelectorAll("[data-k]").forEach((inp) => inp.addEventListener("input", () => {
+    if (inp.dataset.k === "__default") { draft.default_endpoint = inp.checked ? e.id : (draft.default_endpoint === e.id ? null : draft.default_endpoint); renderEndpoints(); return; }
     e[inp.dataset.k] = inp.type === "checkbox" ? inp.checked : inp.type === "number" ? (inp.value ? +inp.value : null) : inp.value;
     if (inp.dataset.k === "model") applyModelInfo(e, box);
     if (inp.dataset.k === "api_format") renderEndpoints(); if (inp.dataset.k === "name") $$tab();
@@ -750,7 +790,7 @@ function renderEndpoints() {
     const hit = (draft._models || []).find((m) => m.id === e.model); if (!hit) return;
     if (hit.video != null) { e.supports_video = hit.video; $("[data-k=supports_video]", box).checked = hit.video; }
   };
-  const $$tab = () => { tabs.children[epIndex].textContent = e.name || "Endpoint"; };
+  const $$tab = () => { tabs.children[epIndex].textContent = (e.name || "Endpoint") + (draft.default_endpoint === e.id ? " ★" : ""); };
   $("#fetch-models", box).onclick = async () => {
     const st = $("#settings-status"); st.textContent = "Fetching models…";
     try {
@@ -784,7 +824,7 @@ $("#settings-save").onclick = async () => {
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
   await refreshList();
   const hash = location.hash.slice(1);
-  if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash);
+  if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash); else applyDefaultModel();
   if (!state.settings.endpoints.length) openSettings();
 })();
 
@@ -796,21 +836,33 @@ function showView(v) { // "chat" | gallery kind
   document.querySelectorAll("[data-gal]").forEach((b) => b.classList.toggle("active", gal && b.dataset.gal === v));
   state.view = v;
 }
+const fmtBytes = (n) => (n >= 1e9 ? (n / 1e9).toFixed(1) + " GB" : n >= 1e6 ? (n / 1e6).toFixed(1) + " MB" : Math.max(1, Math.round(n / 1e3)) + " KB");
+function galFilters() { try { return { q: "", sort: "new", age: "0", ...JSON.parse(localStorage.getItem("fd.gal") || "{}") }; } catch { return { q: "", sort: "new", age: "0" }; } }
+let galTimer = 0;
+const galChanged = () => {
+  localStorage.setItem("fd.gal", JSON.stringify({ q: $("#gal-q").value.trim(), sort: $("#gal-sort").value, age: $("#gal-age").value }));
+  clearTimeout(galTimer); galTimer = setTimeout(() => { if (state.view && state.view !== "chat") openGallery(state.view, 1); }, 300);
+};
+$("#gal-q").addEventListener("input", galChanged); $("#gal-sort").addEventListener("change", galChanged); $("#gal-age").addEventListener("change", galChanged);
+enhanceSelect($("#gal-sort")); enhanceSelect($("#gal-age"));
 async function openGallery(kind, page = 1) {
   saveDraft();
   state.streamToken++; state.cid = null; setRunning(false); setTitle(GAL[kind]); history.replaceState(null, "", location.pathname);
   showView(kind); refreshList();
   $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>';
-  const res = await api(`/gallery?kind=${kind}&page=${page}`);
+  const gf = galFilters();
+  $("#gal-q").value = gf.q; $("#gal-sort").value = gf.sort; $("#gal-age").value = gf.age;
+  const res = await api(`/gallery?kind=${kind}&page=${page}&sort=${gf.sort}&age_days=${gf.age}&q=${encodeURIComponent(gf.q)}`);
   if (state.view !== kind) return;
   const items = res.items; g.innerHTML = ""; g.scrollTop = 0;
   const pg = $("#gal-pager"); pg.hidden = res.pages <= 1;
   pg.innerHTML = `<button ${res.page <= 1 ? "disabled" : ""} data-p="${res.page - 1}">‹ Prev</button><span>Page ${res.page} of ${res.pages} · ${res.total} items</span><button ${res.page >= res.pages ? "disabled" : ""} data-p="${res.page + 1}">Next ›</button>`;
   pg.onclick = (ev) => { const b = ev.target.closest("[data-p]"); if (b && !b.disabled) openGallery(kind, +b.dataset.p); };
-  if (!items.length) { g.innerHTML = '<p class="gal-empty">Nothing here yet.</p>'; return; }
+  if (!items.length) { g.innerHTML = `<p class="gal-empty">${gf.q || +gf.age ? "Nothing matches these filters." : "Nothing here yet."}</p>`; return; }
   for (const m of items) {
     const card = el("div", "gal-card"); card.appendChild(mediaNode(m));
     const cap = el("div", "gal-cap", esc(m.name.split("/").pop())); cap.title = m.name + " · " + new Date(m.mtime * 1000).toLocaleString(); card.appendChild(cap);
+    card.appendChild(el("div", "gal-meta", `${fmtBytes(m.size)} · ${new Date(m.mtime * 1000).toLocaleDateString(undefined, { month: "short", day: "numeric", year: "numeric" })}`));
     g.appendChild(card);
   }
 }

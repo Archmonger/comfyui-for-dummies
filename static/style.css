@@ -184,9 +184,9 @@ dialog h2 { margin: 0 0 12px; }
 #gallery h2 { margin: 0; font-size: 20px; }
 #gal-grid { flex: 1; overflow-y: auto; padding: 16px 28px 28px; display: grid; grid-template-columns: repeat(auto-fill, minmax(220px, 1fr)); gap: 14px; align-content: start; }
 .gal-card { background: var(--bg-card); border-radius: 12px; padding: 8px; min-width: 0; }
-.gal-card > img, .gal-card > video { display: block; width: 100%; max-width: 100%; height: 170px; max-height: 170px; object-fit: cover; border-radius: 8px; background: #000; }
-.gal-card > audio { width: 100%; }
-.gal-card > .filechip { max-width: 100%; overflow: hidden; }
+.gal-card .mwrap > img, .gal-card .mwrap > video { display: block; width: 100%; max-width: 100%; height: 170px; max-height: 170px; object-fit: cover; border-radius: 8px; background: #000; }
+.gal-card .mwrap > audio { width: 100%; }
+.gal-card .mwrap > .filechip { max-width: 100%; overflow: hidden; }
 .gal-cap { font-size: 12px; color: var(--fg-dim); margin-top: 6px; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .gal-empty { color: var(--fg-dim); grid-column: 1 / -1; text-align: center; margin-top: 10vh; }
 .conv.renaming .name { opacity: .5; animation: pulse 1.2s infinite; }
@@ -436,3 +436,27 @@ body.wide-chat .msg, body.wide-chat .compaction, body.wide-chat .compact-note, b
   #composer #endpoint-select, #composer .dd-btn.dd-inline { width: auto; max-width: 100%; min-width: 0; margin-left: auto; justify-self: auto; }
 }
 .ctx-menu, .ctx-menu * { touch-action: manipulation; }
+
+/* media download menu */
+.mwrap { position: relative; display: inline-block; max-width: 100%; line-height: 0; }
+.gal-card .mwrap { display: block; }
+.mwrap.audio { display: inline-flex; align-items: center; gap: 4px; line-height: normal; }
+.mwrap.file { line-height: normal; }
+.mmenu { position: absolute; top: 6px; right: 6px; width: 30px; height: 30px; display: flex; align-items: center; justify-content: center; border-radius: 50%; border: 0; background: #000a; color: #fff; cursor: pointer; opacity: 0; transition: opacity .18s ease; padding: 0; }
+.mwrap:hover > .mmenu, .mmenu:focus-visible { opacity: 1; }
+.mmenu:hover { background: #000d; }
+.mwrap.audio > .mmenu { position: static; opacity: 1; background: #3a3a3a; }
+@media (hover: none) { .mmenu { opacity: 1; } }
+.gal-meta { font-size: 11px; color: #777; margin-top: 2px; }
+#gallery header { display: flex; align-items: center; flex-wrap: wrap; gap: 10px 18px; }
+#gal-tools { display: flex; flex-wrap: wrap; gap: 8px; margin-left: auto; align-items: center; }
+#gal-q { min-width: 180px; }
+.set-group { margin: 18px 0 6px; font-size: 12px; text-transform: uppercase; letter-spacing: .06em; color: var(--fg-dim); font-weight: 600; }
+.set-group:first-child { margin-top: 0; }
+.set-group small { display: block; text-transform: none; letter-spacing: 0; font-weight: 400; color: #777; margin-top: 2px; }
+#notify-note { margin: -4px 0 10px 28px; }
+@media (max-width: 760px) { #gal-tools { margin-left: 0; width: 100%; } #gal-q { flex: 1; min-width: 0; } }
+#gal-tools .dd-btn { width: auto; min-width: 150px; }
+#gal-tools input { height: 100%; box-sizing: border-box; }
+#gal-tools .dd-btn { width: auto; min-width: 150px; }
+#gal-tools input { height: 100%; box-sizing: border-box; }

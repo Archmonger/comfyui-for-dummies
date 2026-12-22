@@ -2,6 +2,9 @@
 from __future__ import annotations
 
 import json
+import mimetypes
+import time
+import urllib.parse
 from pathlib import Path
 
 from aiohttp import web
@@ -267,7 +270,17 @@ def register(routes: web.RouteTableDef) -> None:
                         except OSError:
                             pass
         await asyncio.get_running_loop().run_in_executor(None, scan)
-        found.sort(reverse=True)
+        q = (request.query.get("q") or "").strip().lower()
+        if q:
+            found = [f for f in found if all(w in os.path.relpath(f[2], root).lower() for w in q.split())]
+        age = float(request.query.get("age_days") or 0)
+        if age > 0:
+            cutoff = time.time() - age * 86400
+            found = [f for f in found if f[0] >= cutoff]
+        sort = request.query.get("sort") or "new"
+        key = {"new": (lambda f: f[0], True), "old": (lambda f: f[0], False), "name": (lambda f: os.path.basename(f[2]).lower(), False),
+               "name_desc": (lambda f: os.path.basename(f[2]).lower(), True), "big": (lambda f: f[1], True), "small": (lambda f: f[1], False)}.get(sort)
+        found.sort(key=key[0], reverse=key[1]) if key else found.sort(reverse=True)
         out = []
         size_q = int(request.query.get("size") or config.load_settings().get("gallery_page_size") or 25)
         size_q = max(1, min(size_q, 500))
@@ -287,8 +300,12 @@ def register(routes: web.RouteTableDef) -> None:
         p = tools.resolve_ref(ref) if tools.MEDIA_REF.match(ref) else None   # never bare names or paths outside the allowed folders
         if not p or not p.is_file() or not tools.is_servable(p):
             return web.Response(status=404, text="not found")
-        # Always a download for navigations, so an uploaded .html/.svg can never run as a page on this origin.
-        return web.FileResponse(p, headers={"Cache-Control": "private, max-age=3600", "Content-Disposition": "attachment",
+        # Only plain media may be shown inline; everything else (.html, .svg, ...) is a download, so an upload can never run as a page on this origin.
+        mime = mimetypes.guess_type(p.name)[0] or ""
+        inline = (mime.startswith(("video/", "audio/")) or mime in ("image/png", "image/jpeg", "image/webp", "image/gif", "image/avif", "image/bmp")) and not request.query.get("download")
+        fname = urllib.parse.quote(p.name)
+        return web.FileResponse(p, headers={"Cache-Control": "private, max-age=3600",
+                                            "Content-Disposition": f"{'inline' if inline else 'attachment'}; filename*=UTF-8''{fname}",
                                             "X-Content-Type-Options": "nosniff", "Content-Security-Policy": "sandbox; default-src 'none'"})
 
 
