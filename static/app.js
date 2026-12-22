@@ -436,18 +436,37 @@ async function refreshList() {
   }
 }
 
+// ---- unsent input drafts, one per conversation ("new" = the not-yet-created chat); kept in localStorage so refreshes keep them
+const draftKey = (cid) => "fd.draft." + (cid || "new");
+let draftTimer = 0;
+function saveDraft() {
+  clearTimeout(draftTimer); draftTimer = 0;
+  if (state.view !== "chat" || state.editFrom) return;
+  const v = $("#input").value, k = draftKey(state.cid);
+  try { v.trim() ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {}
+}
+function loadDraft(cid) {
+  let v = ""; try { v = localStorage.getItem(draftKey(cid)) || ""; } catch {}
+  $("#input").value = v; autosize();
+}
+$("#input").addEventListener("input", () => { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 400); });
+window.addEventListener("pagehide", saveDraft);
+document.addEventListener("visibilitychange", () => { if (document.hidden) saveDraft(); });
+
 function newChat() {
+  saveDraft();
   showView("chat");
   state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null);
   setTitle(""); history.replaceState(null, "", location.pathname);
-  refreshList(); $("#input").focus();
+  loadDraft(null); refreshList(); $("#input").focus();
 }
 
 async function openConv(id) {
+  saveDraft();
   state.streamToken++; showView("chat");
   const c = await api(`/conversations/${id}`);
-  state.reviewSig = undefined; state.cid = id; setTitle(c.title); history.replaceState(null, "", `#${id}`);
+  state.reviewSig = undefined; state.cid = id; loadDraft(id); setTitle(c.title); history.replaceState(null, "", `#${id}`);
   setMetrics(null);
   replayPersisted(c.messages);
   pinBottom();
@@ -517,10 +536,12 @@ async function send() {
   if (!text && !state.pending.length) return;
   if (!state.settings.endpoints.length) { openSettings(); return; }
   try {
+    let created = false;
     if (!state.cid) {
       const c = await api("/conversations", { method: "POST", body: {} });
-      state.cid = c.id; history.replaceState(null, "", `#${c.id}`);
+      state.cid = c.id; created = true; history.replaceState(null, "", `#${c.id}`);
     }
+    try { if (created) localStorage.removeItem(draftKey(null)); localStorage.removeItem(draftKey(state.cid)); } catch {}
     const atts = state.pending.map((p) => p.id);
     const editFrom = state.editFrom || 0;
     if (editFrom) {
@@ -768,6 +789,7 @@ function showView(v) { // "chat" | gallery kind
   state.view = v;
 }
 async function openGallery(kind, page = 1) {
+  saveDraft();
   state.streamToken++; state.cid = null; setRunning(false); setTitle(GAL[kind]); history.replaceState(null, "", location.pathname);
   showView(kind); refreshList();
   $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>';
