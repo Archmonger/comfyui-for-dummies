@@ -151,15 +151,15 @@
           </section>
           <section data-sec="memories" hidden>
             <label class="field check"><input type="checkbox" id="set-mem-on"> <span>Enable memories<small>When off, the assistant can't save notes and saved ones are not shown to it. Existing notes are kept.</small></span></label>
-            <h4 class="set-group">Saved notes</h4>
-            <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
-            <div id="mem-list"></div>
             <h4 class="set-group">Automatic review<small>A second pass over finished chats that saves lessons and preferences for you.</small></h4>
             <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chat for memories<small>After the idle delay below, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
             <label class="field">Reviewer model <select id="set-rev-ep"></select></label>
             <label class="field">Reviewer sees <select id="set-rev-ctx"><option value="snippet">A condensed snippet of the chat</option><option value="full">The full conversation (reuses the server's prompt cache)</option></select></label>
             <label class="field">Reviewer idle delay (seconds) <input id="set-rev-idle" type="number" min="5" max="3600" step="5"></label>
             <label class="field">Reviewer timeout (seconds) <input id="set-rev-timeout" type="number" min="10" max="900" step="10"></label>
+            <h4 class="set-group">Saved notes</h4>
+            <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
+            <div id="mem-list"></div>
           </section>
         </div>
       </div>
