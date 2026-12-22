@@ -10,7 +10,7 @@ from typing import Any
 
 from . import media, memories, reviewer, store, titles, tools
 from .config import load_settings
-from .llm import LLMError, stream_completion
+from .llm import LLMError, stream_completion, with_limits
 
 from . import memories  # noqa: E402
 
@@ -392,14 +392,14 @@ def _finish_usage(usage: dict[str, Any], t_start: float, t_first: float | None, 
 async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     cid = rs.conv_id
     settings = load_settings()
-    max_rounds = int(settings.get("max_tool_rounds") or 100)
+    ep = await with_limits(ep)   # fills an unset context window / max output from the model API
     max_tokens = ep.get("max_output_tokens") or None
     keep = max(2, int(settings.get("compact_keep") or 15))
     threshold = min(95, max(30, int(settings.get("compact_threshold") or 80))) / 100
     text = reasoning = ""
     calls: list[dict[str, Any]] = []
     try:
-        for rnd in range(max_rounds):
+        while True:   # no cap on tool rounds: the loop ends when the model answers without calling tools (or the user stops it)
             history = await maybe_compact(rs, ep, store.get_messages(cid), threshold, keep)
             msgs = await prepare(history, ep, cid)
             text = reasoning = ""
@@ -432,8 +432,6 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
                 return
             for i, c in enumerate(pending_calls):
                 await _exec_tool(rs, ep, c)
-        store.add_message(cid, "error", {"text": f"Stopped after {max_rounds} tool rounds. Say 'continue' to keep going."})
-        await rs.emit({"type": "error", "message": f"Stopped after {max_rounds} tool rounds. Say 'continue' to keep going."})
     except asyncio.CancelledError:
         # Persist what we have so history stays coherent, then answer any dangling tool calls.
         if text or calls:

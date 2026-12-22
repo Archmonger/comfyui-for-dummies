@@ -42,6 +42,10 @@ async def main():
     # 7. security switches not settable via API
     saved = config.save_settings({"allow_delete_models": True, "allow_url_downloads": False})
     check("security keys ignored by save_settings", not saved["allow_delete_models"] and saved["allow_url_downloads"])
+    os.environ["DUMMIES_GUI_ALLOW_SECURITY_CHANGES"] = "1"
+    saved = config.save_settings({"allow_delete_models": True}); check("env var unlocks security keys", saved["allow_delete_models"] and config.public_settings(saved)["security_editable"])
+    saved = config.save_settings({"allow_delete_models": False}); del os.environ["DUMMIES_GUI_ALLOW_SECURITY_CHANGES"]
+    check("public settings report locked by default", config.public_settings(saved)["security_editable"] is False)
     # 2/6 media route
     app = web.Application(); r = web.RouteTableDef(); routes.register(r); app.add_routes(r)
     async with TestClient(TestServer(app)) as c:

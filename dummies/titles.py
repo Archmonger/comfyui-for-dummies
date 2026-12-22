@@ -83,7 +83,7 @@ def first_messages(n: int) -> list[str]:
 async def refresh_suggestions(ep: dict[str, Any]) -> list[dict[str, str]]:
     s = config.load_settings()
     n = int(s.get("history_context", 20))
-    count = max(1, min(6, int(s.get("suggestion_count", 3))))
+    count = max(1, min(6, int(s.get("suggestion_count", 5))))
     firsts = first_messages(n)
     if not firsts:
         return []

@@ -109,7 +109,6 @@
             <label class="field">Standing instructions (added to every chat)
               <textarea id="set-extra" rows="4" placeholder="e.g. I prefer photorealistic styles. Keep videos under 5 seconds."></textarea></label>
             <div class="row">
-              <label class="field">Max tool rounds per message <input id="set-rounds" type="number" min="1" max="200"></label>
               <label class="field">Compaction retains this many recent messages <input id="set-keep" type="number" min="2" max="200"></label>
               <label class="field">Auto-compact at (% of context window) <input id="set-compact" type="number" min="30" max="95"></label>
             </div>
@@ -131,19 +130,20 @@
             <label class="field check"><input type="checkbox" id="set-exp-think"> <span>Expand the assistant's thinking by default</span></label>
           </section>
           <section data-sec="security" hidden>
-            <p class="muted">These switches can only be changed by whoever runs the ComfyUI server: edit <code>user/for-dummies/settings.json</code> and restart ComfyUI. They cannot be changed from this page.</p>
+            <p class="muted" id="sec-note"></p>
             <label class="field check"><input type="checkbox" id="set-hf-allow" disabled> <span>Allow downloading AI models from Hugging Face<small>Lets the assistant use huggingface_download to install models on this server.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-url-allow" disabled> <span>Allow input content downloading from a URL<small>Lets the assistant download or view images/videos from web addresses.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-del-model" disabled> <span>Allow deleting models<small>Gives the assistant a delete_model tool for model files. Off by default.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-del-wf" disabled> <span>Allow deleting workflows<small>Gives the assistant a delete_workflow tool. Off by default.</small></span></label>
-            <label class="field check"><input type="checkbox" id="set-web-allow" disabled> <span>Allow web search<small>Lets the assistant search the web with DuckDuckGo.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-web-allow" disabled> <span>Allow web search<small>Lets the assistant search the web.</small></span></label>
             <label class="field">Hugging Face token <input id="set-hf-token" type="password" autocomplete="off" placeholder="hf_… (optional, for gated/private repos)"></label>
           </section>
           <section data-sec="memories" hidden>
             <label class="field check"><input type="checkbox" id="set-mem-on"> <span>Enable memories<small>When off, the assistant can't save notes and saved ones are not shown to it. Existing notes are kept.</small></span></label>
-            <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chat for memories<small>After 60 seconds of chat inactivity, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chat for memories<small>After the idle delay below, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
             <label class="field">Reviewer model <select id="set-rev-ep"></select></label>
             <label class="field">Reviewer sees <select id="set-rev-ctx"><option value="snippet">A condensed snippet of the chat</option><option value="full">The full conversation (reuses the server's prompt cache)</option></select></label>
+            <label class="field">Reviewer idle delay (seconds) <input id="set-rev-idle" type="number" min="5" max="3600" step="5"></label>
             <label class="field">Reviewer timeout (seconds) <input id="set-rev-timeout" type="number" min="10" max="900" step="10"></label>
             <p class="hint">Notes the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can remove any of them.</p>
             <div id="mem-list"></div>

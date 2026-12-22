@@ -13,6 +13,8 @@ Neutral messages:
 """
 from __future__ import annotations
 
+import time
+
 import json
 from typing import Any, AsyncIterator
 
@@ -404,3 +406,30 @@ async def list_models(ep: dict[str, Any]) -> list[dict[str, Any]]:
             "max_output": _first_int(m, ("max_output_tokens", "max_completion_tokens", "max_tokens", "output_token_limit")),
         })
     return out
+
+
+_limits_cache: dict[tuple[str, str], tuple[float, dict[str, Any]]] = {}
+
+
+async def with_limits(ep: dict[str, Any]) -> dict[str, Any]:
+    """Fill an unset context window / max output from the model API (/models); context falls back to 128k, max output stays unset."""
+    from .config import DEFAULT_CONTEXT
+
+    if ep.get("context_window") and ep.get("max_output_tokens"):
+        return ep
+    key = (ep.get("base_url", ""), ep.get("model", ""))
+    now = time.time()
+    hit = _limits_cache.get(key)
+    if not hit or now - hit[0] > (3600 if hit[1] else 300):
+        info: dict[str, Any] = {}
+        try:
+            for m in await list_models(ep):
+                if m.get("id") == ep.get("model"):
+                    info = {"context": m.get("context"), "max_output": m.get("max_output")}
+                    break
+        except Exception:
+            pass
+        hit = _limits_cache[key] = (now, info)
+    info = hit[1]
+    return {**ep, "context_window": ep.get("context_window") or info.get("context") or DEFAULT_CONTEXT,
+            "max_output_tokens": ep.get("max_output_tokens") or info.get("max_output") or None}

@@ -14,7 +14,6 @@ SECRET_MASK = "********"
 DEFAULT_SETTINGS: dict[str, Any] = {
     "endpoints": [],
     "active_endpoint": None,
-    "max_tool_rounds": 100,
     "compact_threshold": 80,
     "compact_keep": 15,
     "embed_in_tools": True,
@@ -24,17 +23,18 @@ DEFAULT_SETTINGS: dict[str, Any] = {
     "allow_delete_models": False,
     "allow_web_search": True,
     "memories_enabled": True,
-    "auto_review_memories": False,
+    "auto_review_memories": True,
     "memory_reviewer_endpoint": "",
     "memory_review_timeout": 120,
+    "memory_review_idle": 60,
     "memory_review_context": "snippet",
     "hf_token": "",
     "extra_instructions": "",
     "auto_title": True,
     "auto_suggestions": True,
     "history_context": 20,
-    "suggestion_count": 3,
-    "gallery_page_size": 30,
+    "suggestion_count": 5,
+    "gallery_page_size": 25,
     "send_on_enter": True,
     "expand_tool_calls": False,
     "expand_reasoning": False,
@@ -99,7 +99,7 @@ def normalize_endpoint(e: dict[str, Any]) -> dict[str, Any]:
         "api_key": e.get("api_key") or "",
         "model": e.get("model") or "",
         "reasoning_effort": e.get("reasoning_effort") or "",
-        "context_window": _posint(e.get("context_window")) or DEFAULT_CONTEXT,
+        "context_window": _posint(e.get("context_window")),   # None = infer from the model API
         "max_output_tokens": _posint(e.get("max_output_tokens")),
         "supports_images": bool(e.get("supports_images", True)),
         "supports_video": bool(e.get("supports_video", False)),
@@ -107,8 +107,14 @@ def normalize_endpoint(e: dict[str, Any]) -> dict[str, Any]:
     }
 
 
-# Security switches live only in settings.json on the server: the HTTP API can read but never change them.
+# Security switches live in settings.json on the server. The HTTP API can read them and only changes them when the operator
+# started ComfyUI with DUMMIES_GUI_ALLOW_SECURITY_CHANGES=1.
 SECURITY_KEYS = ("allow_hf_downloads", "allow_url_downloads", "allow_delete_workflows", "allow_delete_models", "allow_web_search")
+
+
+def security_editable() -> bool:
+    """Operator opt-in: with DUMMIES_GUI_ALLOW_SECURITY_CHANGES=1 the Settings page may change the Security switches."""
+    return os.environ.get("DUMMIES_GUI_ALLOW_SECURITY_CHANGES", "").strip().lower() in ("1", "true", "yes", "on")
 
 
 def _same_url(a: str, b: str) -> bool:
@@ -130,7 +136,7 @@ def save_settings(new: dict[str, Any]) -> dict[str, Any]:
         if e["api_key"] == SECRET_MASK:
             e["api_key"] = stored_key_for(e["id"], e["base_url"])   # a saved key never follows a changed URL
         endpoints.append(e)
-    out = {**old, **{k: v for k, v in new.items() if k in DEFAULT_SETTINGS and k not in SECURITY_KEYS}}
+    out = {**old, **{k: v for k, v in new.items() if k in DEFAULT_SETTINGS and (k not in SECURITY_KEYS or security_editable())}}
     if out.get("hf_token") == SECRET_MASK:
         out["hf_token"] = old.get("hf_token", "")
     out["endpoints"] = endpoints
@@ -157,6 +163,7 @@ def public_settings(s: dict[str, Any] | None = None) -> dict[str, Any]:
             e["api_key"] = SECRET_MASK
     if out.get("hf_token"):
         out["hf_token"] = SECRET_MASK
+    out["security_editable"] = security_editable()
     return out
 
 

@@ -33,14 +33,16 @@ Alternatively, `git clone` this repository into `ComfyUI/custom_nodes/` and `pip
 - The LLM can create, edit and run workflows, and decides which workflow to run and all of its parameters.
 - Tools: `list_workflows`, `read_workflow`, `save_workflow`, `edit_workflow`, `run_workflow`, `search_nodes`, `get_node_info`, `list_models`, `search_templates`, `search_comfy_hub`, `list_files`, `read_file`, `view_image`, `view_video`, `display_result`, `fetch_url`, `download_url`, `web_search` (DuckDuckGo), `web_image_search`, `web_reverse_image_search` (TinEye), `huggingface_search`, `huggingface_files`, `huggingface_download`, `add_memory`, `edit_memory`, `remove_memory`, `list_memories`, `search_memories`, `get_memory`, `delete_model` and `delete_workflow` (off by default).
 - Library views in the sidebar (images, videos, audio, 3D, other) browse everything ComfyUI has generated.
-- Memories: the assistant can save short notes (lessons learned, your preferences) that are included in every chat. Manage or disable them under Settings → Memories. Optionally enable **Automatically review chat for memories** (off by default): after 60 seconds of chat inactivity a reviewer model, given only the memory tools and your existing memories, saves new lessons and preferences. Choose its model and timeout there.
+- Memories: the assistant can save short notes (lessons learned, your preferences) that are included in every chat. Manage or disable them under Settings → Memories. **Automatically review chat for memories** is on by default: after a period of chat inactivity (60 seconds by default, configurable) a reviewer model, given only the memory tools and your existing memories, saves new lessons and preferences. Choose its model, idle delay and timeout there.
 - Responsive layout: works on phones, with a slide-out sidebar, an expanding input and double-tap zoom on images.
 - Any endpoint speaking OpenAI Chat Completions, OpenAI Responses or Anthropic Messages.
 - The ComfyUI editor gets a light-blue "Dummies" button.
 
 ## Security settings
 
-Settings → Security controls what the assistant may do: downloading models from Hugging Face (on), downloading content from URLs (on), deleting workflows (off), and web search (on). Memories can be turned off separately. Disabled tools are hidden from the model and refused if called. An optional Hugging Face token enables faster download speeds and access to your private repositories.
+Settings → Security shows what the assistant may do: downloading models from Hugging Face (on), downloading content from URLs (on), deleting models (off), deleting workflows (off), and web search (on). Memories can be turned off separately. Disabled tools are hidden from the model and refused if called. An optional Hugging Face token enables faster download speeds and access to your private repositories.
+
+These switches are **read-only in the web page by default**, so nobody who can reach ComfyUI can widen the assistant's powers. The operator changes them by editing `user/for-dummies/settings.json` and restarting ComfyUI, or by starting ComfyUI with the environment variable `DUMMIES_GUI_ALLOW_SECURITY_CHANGES=1` (also `true`/`yes`/`on`), which lets the Settings page edit them. Leave it unset unless you trust everyone who can open the ComfyUI URL.
 
 ## Deploying from source
 

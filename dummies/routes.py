@@ -70,6 +70,15 @@ def register(routes: web.RouteTableDef) -> None:
         except Exception as e:
             return _json({"error": str(e)}, 502)
 
+    @routes.get("/simple/api/endpoint-limits")
+    async def endpoint_limits(request):
+        ep = config.get_endpoint(request.query.get("id"))
+        if not ep:
+            return _json({"error": "unknown endpoint"}, 404)
+        full = await llm.with_limits(ep)
+        return _json({"context_window": full["context_window"], "max_output_tokens": full["max_output_tokens"],
+                      "context_inferred": not ep.get("context_window")})
+
     # ------------------------------------------------------------ conversations
     @routes.get("/simple/api/conversations")
     async def list_convs(request):
@@ -260,7 +269,7 @@ def register(routes: web.RouteTableDef) -> None:
         await asyncio.get_running_loop().run_in_executor(None, scan)
         found.sort(reverse=True)
         out = []
-        size_q = int(request.query.get("size") or config.load_settings().get("gallery_page_size") or 30)
+        size_q = int(request.query.get("size") or config.load_settings().get("gallery_page_size") or 25)
         size_q = max(1, min(size_q, 500))
         pages = max(1, -(-len(found) // size_q))
         page = min(max(1, int(request.query.get("page") or 1)), pages)

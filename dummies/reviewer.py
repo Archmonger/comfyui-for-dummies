@@ -6,10 +6,10 @@ import re
 import time
 from typing import Any
 
-from . import config, memories, store, tools
+from . import config, llm, memories, store, tools
 from .llm import stream_completion
 
-IDLE_SECONDS = 60
+DEFAULT_IDLE_SECONDS = 60
 MEMORY_TOOLS = ("add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories", "get_memory")
 _timers: dict[str, asyncio.TimerHandle] = {}
 _reviewed: dict[str, int] = {}   # conv_id -> last message id already reviewed
@@ -44,12 +44,14 @@ def cancel(conv_id: str) -> None:
         h.cancel()
 
 
-def schedule(conv_id: str, ep: dict[str, Any], delay: float = IDLE_SECONDS) -> None:
+def schedule(conv_id: str, ep: dict[str, Any], delay: float | None = None) -> None:
     """(Re)start the idle countdown for a conversation."""
     cancel(conv_id)
     s = config.load_settings()
     if not s.get("auto_review_memories") or not s.get("memories_enabled", True):
         return
+    if delay is None:
+        delay = max(5, int(s.get("memory_review_idle") or DEFAULT_IDLE_SECONDS))
     loop = asyncio.get_running_loop()
     _timers[conv_id] = loop.call_later(delay, lambda: loop.create_task(review(conv_id, ep)))
 
@@ -85,7 +87,7 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
     _reviewed[conv_id] = last
     rid = s.get("memory_reviewer_endpoint") or ""
     ep = (config.get_endpoint(rid) if rid else None) or ep
-    ep = {**ep, "reasoning_effort": "off" if ep.get("reasoning_effort") else ""}
+    ep = await llm.with_limits({**ep, "reasoning_effort": "off" if ep.get("reasoning_effort") else ""})
     timeout = max(10, int(s.get("memory_review_timeout") or 120))
     specs = [{"name": t.name, "description": t.description, "parameters": t.parameters}
              for n, t in tools.REGISTRY.items() if n in MEMORY_TOOLS]

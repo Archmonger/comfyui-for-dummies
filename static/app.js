@@ -11,7 +11,7 @@ const api = async (path, opts = {}) => {
   return j;
 };
 
-const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null };
+const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null, limits: {} };
 const messagesEl = $("#messages");
 
 // ------------------------------------------------------------------ rendering
@@ -389,7 +389,11 @@ function setMetrics(u) {
   set("tps", u && has(u.tps) ? u.tps.toFixed(1) : "—"); set("ttft", u && has(u.ttft) ? u.ttft.toFixed(2) + "s" : "—");
   set("time", u && has(u.seconds) ? u.seconds.toFixed(1) + "s" : "—");
   set("cached", u && u.cached && u.input ? "Cache hit " + Math.min(100, Math.round((u.cached / u.input) * 100)) + "%" : "—", !!(u && u.cached)); set("reasoning", u && u.reasoning ? fmtN(u.reasoning) : "—", !!(u && u.reasoning));
-  const win = +ep?.context_window || 0;
+  if (ep && !+ep.context_window && !(ep.id in state.limits)) {   // unset in settings: ask the server what the model reports
+    state.limits[ep.id] = 0;
+    api(`/endpoint-limits?id=${encodeURIComponent(ep.id)}`).then((r) => { state.limits[ep.id] = r.context_window || 0; if (state.lastUsage) setMetrics(state.lastUsage); }).catch(() => { delete state.limits[ep.id]; });
+  }
+  const win = +ep?.context_window || state.limits[ep?.id] || 0;
   set("ctx", u && has(u.input) && win ? Math.min(100, Math.round(((u.input + (u.output || 0)) / win) * 100)) + "%" : "—");
   const c = $("#metrics .ctx"); const pct = win && u && has(u.input) ? Math.min(100, ((u.input + (u.output || 0)) / win) * 100) : 0; c.style.setProperty("--p", pct + "%"); c.title = win && u?.input ? `Context used: ${fmtN(u.input + (u.output || 0))} of ${fmtN(win)} tokens` : "Context window used";
   state.lastUsage = u || null;
@@ -692,14 +696,18 @@ function openSettings() {
   draft = JSON.parse(JSON.stringify(state.settings));
   if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
   epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
-  $("#set-extra").value = draft.extra_instructions || ""; $("#set-rounds").value = draft.max_tool_rounds; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
+  $("#set-extra").value = draft.extra_instructions || ""; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
   $("#set-wide").checked = !!draft.wide_chat; $("#set-notify").checked = !!draft.notify_done; $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
-  $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 3;
-  loadMemories(); $("#set-rev-on").checked = !!draft.auto_review_memories; $("#set-rev-timeout").value = draft.memory_review_timeout || 120; $("#set-rev-ctx").value = draft.memory_review_context || "snippet";
+  $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 5;
+  loadMemories(); $("#set-rev-on").checked = draft.auto_review_memories !== false; $("#set-rev-timeout").value = draft.memory_review_timeout || 120; $("#set-rev-idle").value = draft.memory_review_idle || 60; $("#set-rev-ctx").value = draft.memory_review_context || "snippet";
   $("#set-rev-ep").innerHTML = `<option value="">Follows conversation (last model used)</option>` + (draft.endpoints || []).map((e) => `<option value="${esc(e.id)}">${esc(e.name || e.model)}</option>`).join("");
   $("#set-rev-ep").value = draft.memory_reviewer_endpoint || "";
   $("#set-mem-on").checked = draft.memories_enabled !== false; $("#set-hf-allow").checked = draft.allow_hf_downloads !== false; $("#set-del-wf").checked = !!draft.allow_delete_workflows; $("#set-del-model").checked = !!draft.allow_delete_models; $("#set-web-allow").checked = draft.allow_web_search !== false; $("#set-url-allow").checked = draft.allow_url_downloads !== false; $("#set-hf-token").value = draft.hf_token || ""; $("#set-enter").checked = draft.send_on_enter !== false; $("#set-exp-tools").checked = !!draft.expand_tool_calls; $("#set-embed").checked = draft.embed_in_tools !== false; $("#set-exp-think").checked = !!draft.expand_reasoning;
-  $("#set-gal").value = draft.gallery_page_size ?? 30; showSection("models");
+  $("#set-gal").value = draft.gallery_page_size ?? 25;
+  const secEd = !!draft.security_editable;
+  ["set-hf-allow", "set-url-allow", "set-del-model", "set-del-wf", "set-web-allow"].forEach((i) => { $("#" + i).disabled = !secEd; });
+  $("#sec-note").innerHTML = secEd ? "Security switches can be changed here because the server was started with <code>DUMMIES_GUI_ALLOW_SECURITY_CHANGES</code>."
+    : "These switches can only be changed by whoever runs the ComfyUI server: edit <code>user/for-dummies/settings.json</code> and restart ComfyUI, or start ComfyUI with the <code>DUMMIES_GUI_ALLOW_SECURITY_CHANGES=1</code> environment variable to unlock them on this page."; showSection("models");
   $("#settings-status").textContent = ""; renderEndpoints(); $("#settings-dialog").showModal();
 }
 function showSection(name) {
@@ -707,7 +715,7 @@ function showSection(name) {
   document.querySelectorAll("#set-nav button").forEach((b) => b.classList.toggle("active", b.dataset.sec === name));
 }
 document.querySelectorAll("#set-nav button").forEach((b) => (b.onclick = () => showSection(b.dataset.sec)));
-const blankEndpoint = () => ({ id: Math.random().toString(36).slice(2, 12), name: "My model", api_format: "openai_chat", base_url: "", api_key: "", model: "", reasoning_effort: "", supports_images: true, supports_video: false, context_window: 128000, max_output_tokens: null });
+const blankEndpoint = () => ({ id: Math.random().toString(36).slice(2, 12), name: "My model", api_format: "openai_chat", base_url: "", api_key: "", model: "", reasoning_effort: "", supports_images: true, supports_video: false, context_window: null, max_output_tokens: null });
 $("#open-settings").onclick = openSettings;
 $("#settings-cancel").onclick = () => $("#settings-dialog").close();
 
@@ -723,8 +731,8 @@ function renderEndpoints() {
     <label class="field">Base URL <input data-k="base_url" value="${esc(e.base_url)}" placeholder="${hints[e.api_format]}"></label>
     <label class="field">API key (leave empty if none) <input data-k="api_key" type="password" value="${esc(e.api_key)}" autocomplete="off"></label>
     <label class="field">Model <div class="models-pick"><input data-k="model" list="model-list" value="${esc(e.model)}"><datalist id="model-list"></datalist><button type="button" class="btn-secondary" id="fetch-models">Fetch list</button></div></label>
-    <div class="row"><label class="field">Context window (tokens, required) <input data-k="context_window" type="number" min="1024" step="1024" value="${e.context_window || ""}"></label>
-      <label class="field">Max output tokens (blank = model default) <input data-k="max_output_tokens" type="number" min="1" step="256" value="${e.max_output_tokens || ""}" placeholder="unset"></label></div>
+    <div class="row"><label class="field">Context window (tokens, blank = auto) <input data-k="context_window" type="number" min="1024" step="1024" value="${e.context_window || ""}" placeholder="auto"></label>
+      <label class="field">Max output tokens (blank = auto) <input data-k="max_output_tokens" type="number" min="1" step="256" value="${e.max_output_tokens || ""}" placeholder="auto"></label></div>
     <div class="row"><label class="field">Reasoning effort (optional) <input data-k="reasoning_effort" list="effort-list" value="${esc(e.reasoning_effort)}"><datalist id="effort-list">${EFFORTS.map((x) => `<option value="${x}">`).join("")}</datalist></label>
       <div style="flex:1;padding-top:18px"><label class="field check"><input type="checkbox" data-k="supports_images" ${e.supports_images ? "checked" : ""}> Model can see images</label>
       <label class="field check"><input type="checkbox" data-k="supports_video" ${e.supports_video ? "checked" : ""}> Model accepts native video</label></div></div>
@@ -740,8 +748,6 @@ function renderEndpoints() {
   }));
   const applyModelInfo = (e, box) => {
     const hit = (draft._models || []).find((m) => m.id === e.model); if (!hit) return;
-    if (hit.context) { e.context_window = hit.context; $("[data-k=context_window]", box).value = hit.context; }
-    e.max_output_tokens = hit.max_output || null; $("[data-k=max_output_tokens]", box).value = hit.max_output || "";
     if (hit.video != null) { e.supports_video = hit.video; $("[data-k=supports_video]", box).checked = hit.video; }
   };
   const $$tab = () => { tabs.children[epIndex].textContent = e.name || "Endpoint"; };
@@ -758,15 +764,17 @@ function renderEndpoints() {
 }
 
 $("#settings-save").onclick = async () => {
-  draft.extra_instructions = $("#set-extra").value; draft.max_tool_rounds = +$("#set-rounds").value || 100; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
+  draft.extra_instructions = $("#set-extra").value; draft.compact_keep = Math.min(200, Math.max(2, +$("#set-keep").value || 15)); draft.compact_threshold = Math.min(95, Math.max(30, +$("#set-compact").value || 80));
   draft.wide_chat = $("#set-wide").checked; draft.notify_done = $("#set-notify").checked; draft.auto_title = $("#set-auto-title").checked; draft.auto_suggestions = $("#set-auto-sugg").checked;
-  draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 3));
-  draft.auto_review_memories = $("#set-rev-on").checked; draft.memory_reviewer_endpoint = $("#set-rev-ep").value; draft.memory_review_context = $("#set-rev-ctx").value; draft.memory_review_timeout = Math.max(10, +$("#set-rev-timeout").value || 120); draft.memories_enabled = $("#set-mem-on").checked; draft.hf_token = $("#set-hf-token").value.trim(); draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.embed_in_tools = $("#set-embed").checked; draft.expand_reasoning = $("#set-exp-think").checked;
-  draft.gallery_page_size = Math.min(500, Math.max(5, +$("#set-gal").value || 30));
-  const bad = draft.endpoints.findIndex((x) => !(+x.context_window > 0));
-  if (bad >= 0) { epIndex = bad; showSection("models"); renderEndpoints(); $("#settings-status").textContent = "Set a context window for this model."; return; }
+  draft.history_context = Math.max(0, +$("#set-history").value || 0); draft.suggestion_count = Math.min(6, Math.max(1, +$("#set-sugg-count").value || 5));
+  draft.auto_review_memories = $("#set-rev-on").checked; draft.memory_reviewer_endpoint = $("#set-rev-ep").value; draft.memory_review_context = $("#set-rev-ctx").value; draft.memory_review_timeout = Math.max(10, +$("#set-rev-timeout").value || 120); draft.memory_review_idle = Math.max(5, +$("#set-rev-idle").value || 60); draft.memories_enabled = $("#set-mem-on").checked; draft.hf_token = $("#set-hf-token").value.trim(); draft.send_on_enter = $("#set-enter").checked; draft.expand_tool_calls = $("#set-exp-tools").checked; draft.embed_in_tools = $("#set-embed").checked; draft.expand_reasoning = $("#set-exp-think").checked;
+  draft.gallery_page_size = Math.min(500, Math.max(5, +$("#set-gal").value || 25));
+  if (draft.security_editable) {
+    draft.allow_hf_downloads = $("#set-hf-allow").checked; draft.allow_url_downloads = $("#set-url-allow").checked; draft.allow_delete_models = $("#set-del-model").checked;
+    draft.allow_delete_workflows = $("#set-del-wf").checked; draft.allow_web_search = $("#set-web-allow").checked;
+  }
   draft.active_endpoint = draft.endpoints[epIndex]?.id; delete draft._models;
-  try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); $("#settings-dialog").close(); }
+  try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); state.limits = {}; $("#settings-dialog").close(); }
   catch (e) { $("#settings-status").textContent = "Save failed: " + e.message; }
 };
 
