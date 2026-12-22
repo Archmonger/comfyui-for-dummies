@@ -11,27 +11,77 @@ import tempfile
 from pathlib import Path
 from typing import Any
 
-MAX_IMAGE_EDGE = 1280
+MAX_IMAGE_EDGE = 1280          # default long edge sent to the model
+MAX_IMAGE_EDGE_LIMIT = 4096    # most the model may request
 NATIVE_VIDEO_MAX_BYTES = 24 * 1024 * 1024
 
 
-def image_to_b64(path: str | Path, max_edge: int = MAX_IMAGE_EDGE) -> tuple[str, str]:
-    """Return (mime, base64) for an image, downscaled and re-encoded for the LLM."""
+def parse_crop(crop: Any) -> list[float] | None:
+    """[x0, y0, x1, y1] as fractions (0-1) of the image; values above 1 are treated as pixels by image_to_b64."""
+    if not crop:
+        return None
+    if isinstance(crop, dict):
+        crop = [crop.get("x0", crop.get("left", 0)), crop.get("y0", crop.get("top", 0)), crop.get("x1", crop.get("right", 1)), crop.get("y1", crop.get("bottom", 1))]
+    try:
+        v = [float(x) for x in crop]
+    except (TypeError, ValueError):
+        raise ValueError("crop must be [x0, y0, x1, y1]") from None
+    if len(v) != 4:
+        raise ValueError("crop must be [x0, y0, x1, y1]")
+    return v
+
+
+def clamp_edge(n: Any, default: int = MAX_IMAGE_EDGE) -> int:
+    try:
+        n = int(n)
+    except (TypeError, ValueError):
+        return default
+    return max(64, min(n, MAX_IMAGE_EDGE_LIMIT))
+
+
+def clamp_quality(q: Any, default: int = 88) -> int:
+    try:
+        q = int(q)
+    except (TypeError, ValueError):
+        return default
+    return max(1, min(q, 100))
+
+
+def image_to_b64(path: str | Path, max_edge: int = MAX_IMAGE_EDGE, quality: int = 88, crop: Any = None) -> tuple[str, str]:
+    """Return (mime, base64) for an image: optionally cropped, downscaled to `max_edge` on its long side, re-encoded for the LLM."""
+    return image_to_b64_info(path, max_edge, quality, crop)[:2]
+
+
+def image_to_b64_info(path: str | Path, max_edge: int = MAX_IMAGE_EDGE, quality: int = 88, crop: Any = None) -> tuple[str, str, tuple[int, int], tuple[int, int]]:
+    """Like image_to_b64 but also returns (original_size, sent_size)."""
     from PIL import Image  # ComfyUI already depends on Pillow
 
+    max_edge, quality, box = clamp_edge(max_edge), clamp_quality(quality), parse_crop(crop)
     with Image.open(path) as im:
         im.seek(0)
         im = im.convert("RGBA" if im.mode in ("RGBA", "LA", "P") and "transparency" in im.info or im.mode == "RGBA" else "RGB")
+        orig = im.size
+        if box:
+            w, h = im.size
+            x0, y0, x1, y1 = box
+            if max(box) <= 1.0:
+                x0, x1, y0, y1 = x0 * w, x1 * w, y0 * h, y1 * h
+            x0, x1 = sorted((max(0, min(w, x0)), max(0, min(w, x1))))
+            y0, y1 = sorted((max(0, min(h, y0)), max(0, min(h, y1))))
+            if x1 - x0 < 8 or y1 - y0 < 8:
+                raise ValueError("crop region is empty or too small")
+            im = im.crop((round(x0), round(y0), round(x1), round(y1)))
         if max(im.size) > max_edge:
-            im.thumbnail((max_edge, max_edge))
+            im.thumbnail((max_edge, max_edge), Image.LANCZOS)
         buf = io.BytesIO()
         if im.mode == "RGBA":
             im.save(buf, "PNG")
             mime = "image/png"
         else:
-            im.save(buf, "JPEG", quality=88)
+            im.save(buf, "JPEG", quality=quality)
             mime = "image/jpeg"
-    return mime, base64.b64encode(buf.getvalue()).decode()
+        sent = im.size
+    return mime, base64.b64encode(buf.getvalue()).decode(), orig, sent
 
 
 async def _run(*cmd: str, timeout: float = 120) -> tuple[int, bytes, bytes]:
@@ -84,6 +134,8 @@ async def sample_frames(
     max_frames: int = 8,
     at: list[float] | None = None,
     max_edge: int = 768,
+    quality: int = 85,
+    crop: Any = None,
 ) -> list[tuple[str, str, float]]:
     """Evenly spaced (or explicit-timestamp) frames as (mime, base64, t_seconds)."""
     if not shutil.which("ffmpeg"):
@@ -97,13 +149,24 @@ async def sample_frames(
     else:
         n = max(1, min(max_frames, 32))
         times = [dur * (i + 0.5) / n for i in range(n)]
+    max_edge, qv = clamp_edge(max_edge, 768), max(2, min(31, round(31 - clamp_quality(quality, 85) * 0.29)))
+    box = parse_crop(crop)
+    filters = []
+    if box:
+        x0, y0, x1, y1 = box
+        if max(box) <= 1.0:
+            filters.append(f"crop=iw*{max(x1 - x0, 0.01):.4f}:ih*{max(y1 - y0, 0.01):.4f}:iw*{x0:.4f}:ih*{y0:.4f}")
+        else:
+            filters.append(f"crop={max(int(x1 - x0), 8)}:{max(int(y1 - y0), 8)}:{int(x0)}:{int(y0)}")
+    filters.append(f"scale='if(gt(iw,ih),min({max_edge},iw),-2)':'if(gt(iw,ih),-2,min({max_edge},ih))'")
+    vf = ",".join(filters)
     frames = []
     with tempfile.TemporaryDirectory(prefix="dummies_frames_") as tmp:
         for i, t in enumerate(times):
             out = Path(tmp) / f"f{i}.jpg"
             code, _, _ = await _run(
                 "ffmpeg", "-y", "-v", "error", "-ss", f"{t:.3f}", "-i", str(path), "-frames:v", "1",
-                "-vf", f"scale='min({max_edge},iw)':-2", "-q:v", "3", str(out),
+                "-vf", vf, "-q:v", str(qv), str(out),
             )
             if code == 0 and out.exists():
                 frames.append(("image/jpeg", base64.b64encode(out.read_bytes()).decode(), t))

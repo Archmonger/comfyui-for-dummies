@@ -647,15 +647,25 @@ async def t_read_file(ctx, a):
     return ToolResult(chunk + tail)
 
 
-@tool("view_image", "Look at an image: an attachment name, a workflow output ref like 'output:file.png', a path, or an http(s) URL.",
-      {"path": {"type": "string"}}, ["path"])
+_CROP = {"type": "array", "items": {"type": "number"}, "minItems": 4, "maxItems": 4,
+         "description": "Region to look at: [x0, y0, x1, y1] as fractions 0-1 of the width/height (e.g. [0.5, 0, 1, 0.5] = top-right quarter); values above 1 are pixels of the original. Use it to zoom in on detail."}
+_EDGE = {"type": "integer", "description": f"Longest side in pixels sent to you (64-{media.MAX_IMAGE_EDGE_LIMIT}). Default 1280 for images, 768 for video frames. Raise for fine detail, lower to save tokens."}
+_QUAL = {"type": "integer", "description": "JPEG quality 1-100 (default 88 for images, 85 for video frames). Transparent PNGs are sent lossless."}
+
+
+@tool("view_image",
+      "Look at an image: an attachment name, a workflow output ref like 'output:file.png', a path, or an http(s) URL. By default it is shrunk to 1280px on the long side; "
+      "use max_edge (up to 4096) for full detail, crop to zoom into a region at higher effective resolution, and quality to trade size for fidelity. The result states the original and sent sizes.",
+      {"path": {"type": "string"}, "max_edge": _EDGE, "quality": _QUAL, "crop": _CROP}, ["path"])
 async def t_view_image(ctx, a):
     try:
         p = await resolve_media_arg(ctx, a["path"], ".jpg")
-        media.image_to_b64(p)  # validate decodable
+        edge, qual, crop = media.clamp_edge(a.get("max_edge")), media.clamp_quality(a.get("quality")), media.parse_crop(a.get("crop"))
+        _, _, orig, sent = await asyncio.to_thread(media.image_to_b64_info, p, edge, qual, crop)  # validate + measure
     except Exception as e:
         return err(f"Could not open image: {e}")
-    return ToolResult(f"Image {p.name} attached below.", attach=[{"kind": "image", "path": str(p)}])
+    note = f"Image {p.name} attached below: original {orig[0]}x{orig[1]}" + (f", cropped {crop}" if crop else "") + f", sent at {sent[0]}x{sent[1]} (max_edge {edge}, quality {qual})."
+    return ToolResult(note, attach=[{"kind": "image", "path": str(p), "max_edge": edge, "quality": qual, **({"crop": crop} if crop else {})}])
 
 
 @tool("display_result",
@@ -686,9 +696,11 @@ async def t_display_result(ctx, a):
 
 @tool("view_video",
       "Watch a video (attachment, workflow output ref, path or URL). Sends the whole video natively when the model supports it, otherwise evenly spaced frames "
-      "(or exact timestamps via `at`). Also returns duration/resolution/fps metadata. Audio is not transcribed.",
+      "(or exact timestamps via `at`). In frame mode, max_edge/quality/crop control each frame's detail (default 768px) so you can zoom into a region at specific times. "
+      "Also returns duration/resolution/fps metadata. Audio is not transcribed.",
       {"path": {"type": "string"}, "mode": {"type": "string", "enum": ["auto", "frames", "native"]},
-       "max_frames": {"type": "integer"}, "at": {"type": "array", "items": {"type": "number"}}}, ["path"])
+       "max_frames": {"type": "integer"}, "at": {"type": "array", "items": {"type": "number"}},
+       "max_edge": _EDGE, "quality": _QUAL, "crop": _CROP}, ["path"])
 async def t_view_video(ctx, a):
     try:
         p = await resolve_media_arg(ctx, a["path"], ".mp4")
@@ -696,16 +708,18 @@ async def t_view_video(ctx, a):
     except Exception as e:
         return err(f"Could not open video: {e}")
     mode = a.get("mode") or "auto"
+    custom = any(a.get(k) for k in ("max_edge", "quality", "crop"))
     native_ok = ctx.endpoint.get("supports_video") and ctx.endpoint["api_format"] != "anthropic"
     if mode == "native" and not native_ok:
         mode = "frames"
     if mode == "auto":
-        mode = "native" if native_ok and not a.get("at") else "frames"
+        mode = "native" if native_ok and not a.get("at") and not custom else "frames"
     head = f"Video {p.name}: {json.dumps(meta)}"
     if mode == "native":
         return ToolResult(head + "\nWhole video attached natively below.", attach=[{"kind": "video", "path": str(p)}])
     try:
-        frames = await media.sample_frames(p, max_frames=int(a.get("max_frames") or 8), at=a.get("at"))
+        edge, qual, crop = media.clamp_edge(a.get("max_edge"), 768), media.clamp_quality(a.get("quality"), 85), media.parse_crop(a.get("crop"))
+        frames = await media.sample_frames(p, max_frames=int(a.get("max_frames") or 8), at=a.get("at"), max_edge=edge, quality=qual, crop=crop)
     except Exception as e:
         return err(f"Could not extract frames: {e}")
     fdir = data_dir() / "frames"
@@ -716,7 +730,7 @@ async def t_view_video(ctx, a):
     for mime, b64, t in frames:
         fp = fdir / f"{uuid.uuid4().hex[:10]}.jpg"
         fp.write_bytes(base64.b64decode(b64))
-        attach.append({"kind": "image", "path": str(fp), "label": f"t={t:.1f}s"})
+        attach.append({"kind": "image", "path": str(fp), "label": f"t={t:.1f}s", "max_edge": edge, "quality": max(qual, 90)})
         labels.append(f"{t:.1f}s")
     return ToolResult(f"{head}\n{len(frames)} frames attached below at: {', '.join(labels)}.", attach=attach)
 
