@@ -191,3 +191,73 @@ async def video_for_native(path: str | Path) -> tuple[str, str]:
         if code or not out.exists():
             raise RuntimeError(f"ffmpeg transcode failed: {err.decode(errors='ignore')[-300:]}")
         return "video/mp4", base64.b64encode(out.read_bytes()).decode()
+
+
+# ---------------------------------------------------------------- basic editing (frame-accurate, re-encoded)
+_ENC = ("-c:v", "libx264", "-preset", "medium", "-crf", "16", "-pix_fmt", "yuv420p", "-movflags", "+faststart")
+
+
+async def video_info(path: str | Path) -> dict[str, Any]:
+    """Exact frame count, fps, size and whether there is audio (counts packets, so it is correct for any container)."""
+    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg/ffprobe are not installed on the ComfyUI host")
+    code, out, err = await _run(
+        "ffprobe", "-v", "error", "-count_packets", "-select_streams", "v:0", "-show_entries",
+        "stream=nb_read_packets,avg_frame_rate,r_frame_rate,width,height", "-print_format", "json", str(path))
+    streams = json.loads(out or b"{}").get("streams") or []
+    if code or not streams:
+        raise RuntimeError(f"not a readable video: {err.decode(errors='ignore')[-200:]}")
+    s = streams[0]
+    fps = 0.0
+    for key in ("avg_frame_rate", "r_frame_rate"):
+        try:
+            n, d = s.get(key, "0/1").split("/")
+            fps = float(n) / float(d)
+        except Exception:
+            fps = 0.0
+        if fps > 0:
+            break
+    if fps <= 0:
+        raise RuntimeError("could not determine the frame rate")
+    _, aout, _ = await _run("ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries", "stream=codec_name", "-of", "csv=p=0", str(path))
+    return {"frames": int(s.get("nb_read_packets") or 0), "fps": fps, "width": s.get("width"), "height": s.get("height"),
+            "audio": bool(aout.strip())}
+
+
+async def _ffmpeg(*args: str, timeout: float = 1800) -> None:
+    code, _, err = await _run("ffmpeg", "-y", "-v", "error", *args, timeout=timeout)
+    if code:
+        raise RuntimeError(f"ffmpeg failed: {err.decode(errors='ignore')[-400:]}")
+
+
+async def cut_video(src: str | Path, dest: str | Path, start: int, end: int, info: dict[str, Any]) -> None:
+    """Write frames [start, end) of `src` to `dest`, keeping the matching audio."""
+    fc = f"[0:v]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS[v]"
+    maps = ["-map", "[v]"]
+    if info["audio"]:
+        fc += f";[0:a]atrim=start={start / info['fps']:.6f}:end={end / info['fps']:.6f},asetpts=PTS-STARTPTS[a]"
+        maps += ["-map", "[a]", "-c:a", "aac", "-b:a", "192k"]
+    await _ffmpeg("-i", str(src), "-filter_complex", fc, *maps, *_ENC, str(dest))
+
+
+async def concat_videos(srcs: list[Path], dest: str | Path, infos: list[dict[str, Any]]) -> bool:
+    """Join videos end to end at the first one's size and frame rate. Returns whether audio was kept (only if every clip has it)."""
+    w, h, fps = infos[0]["width"], infos[0]["height"], infos[0]["fps"]
+    w, h = w - w % 2, h - h % 2
+    audio = all(i["audio"] for i in infos)
+    args: list[str] = []
+    fc = ""
+    for i, s in enumerate(srcs):
+        args += ["-i", str(s)]
+        fc += (f"[{i}:v]scale={w}:{h}:force_original_aspect_ratio=decrease,pad={w}:{h}:(ow-iw)/2:(oh-ih)/2,"
+               f"setsar=1,fps={fps:.6f},format=yuv420p[v{i}];")
+    fc += "".join(f"[v{i}]" + (f"[{i}:a]" if audio else "") for i in range(len(srcs)))
+    fc += f"concat=n={len(srcs)}:v=1:a={1 if audio else 0}[v]" + ("[a]" if audio else "")
+    maps = ["-map", "[v]"] + (["-map", "[a]", "-c:a", "aac", "-b:a", "192k"] if audio else [])
+    await _ffmpeg(*args, "-filter_complex", fc, *maps, *_ENC, str(dest))
+    return audio
+
+
+async def extract_frame(src: str | Path, dest: str | Path, frame: int) -> None:
+    """Save one exact frame (0-based) as a lossless image."""
+    await _ffmpeg("-i", str(src), "-vf", f"select=eq(n\\,{frame})", "-frames:v", "1", "-update", "1", str(dest), timeout=600)

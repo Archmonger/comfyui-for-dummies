@@ -735,6 +735,158 @@ async def t_view_video(ctx, a):
     return ToolResult(f"{head}\n{len(frames)} frames attached below at: {', '.join(labels)}.", attach=attach)
 
 
+# ================================================================ video editing
+_SRC = {"type": "string", "description": "Video to edit: an output ref like 'output:clip.mp4', an attachment name, or a path."}
+
+
+def _edit_dest(name: str, ext: str = ".mp4") -> Path:
+    """A fresh path in ComfyUI's output/edits folder (never overwrites)."""
+    d = ops.comfy_dirs()["output"] / "edits"
+    d.mkdir(parents=True, exist_ok=True)
+    stem = store.safe_name(Path(name).stem)[:80] or "video"
+    p, n = d / f"{stem}{ext}", 1
+    while p.exists():
+        n += 1
+        p = d / f"{stem}_{n}{ext}"
+    return p
+
+
+def _frame_arg(a: dict[str, Any], frame_key: str, sec_key: str, info: dict[str, Any], default: int) -> int:
+    """A frame number from either a frame argument or a seconds argument."""
+    if a.get(frame_key) is not None:
+        return int(a[frame_key])
+    if a.get(sec_key) is not None:
+        return round(float(a[sec_key]) * info["fps"])
+    return default
+
+
+def _vdesc(info: dict[str, Any]) -> str:
+    return f"{info['frames']} frames, {info['fps']:.3g} fps, {info['frames'] / info['fps']:.2f}s, {info['width']}x{info['height']}, {'with' if info['audio'] else 'no'} audio"
+
+
+async def _edited(paths: list[Path], head: str) -> ToolResult:
+    lines, display = [head], []
+    for p in paths:
+        ref = ref_for_path(p) or str(p)
+        if store.kind_for(p.name) == "video":
+            lines.append(f"- {ref}  ({_vdesc(await media.video_info(p))})")
+        else:
+            lines.append(f"- {ref}")
+        display.append({"kind": store.kind_for(p.name), "url": media_url(ref), "name": p.name, "ref": ref})
+    lines.append("These are saved in the output folder. Use display_result to show them to the user, or copy_to_input to feed one into a workflow.")
+    return ToolResult("\n".join(lines), display=display)
+
+
+async def _open_video(ctx: ToolContext, ref: str) -> tuple[Path, dict[str, Any]]:
+    p = await resolve_media_arg(ctx, (ref or "").strip(), ".mp4")
+    return p, await media.video_info(p)
+
+
+@tool("split_video",
+      "Cut a video into consecutive parts at exact frame numbers (or times). Frame numbers are 0-based and each split point is the first frame of the next part: "
+      "at_frames [48] on a 120-frame video gives frames 0-47 and 48-119. Audio is split along with it. Parts are re-encoded at high quality and saved as new files; the original is untouched.",
+      {"path": _SRC, "at_frames": {"type": "array", "items": {"type": "integer"}, "description": "Split points as frame numbers."},
+       "at_seconds": {"type": "array", "items": {"type": "number"}, "description": "Split points as times in seconds (used if at_frames is not given)."},
+       "filename": {"type": "string", "description": "Base name for the parts (default: the source name). '_part1', '_part2'… is appended."}}, ["path"])
+async def t_split_video(ctx, a):
+    try:
+        p, info = await _open_video(ctx, a["path"])
+        pts = [int(x) for x in a.get("at_frames") or []] or [round(float(x) * info["fps"]) for x in a.get("at_seconds") or []]
+        pts = sorted(set(pts))
+        if not pts:
+            return err("Give at least one split point in at_frames or at_seconds.")
+        if pts[0] <= 0 or pts[-1] >= info["frames"]:
+            return err(f"Split points must be between 1 and {info['frames'] - 1}: the video has {_vdesc(info)}.")
+        bounds = [0] + pts + [info["frames"]]
+        base, out = a.get("filename") or p.stem, []
+        for i in range(len(bounds) - 1):
+            await ctx.progress({"stage": "running", "title": f"Writing part {i + 1} of {len(bounds) - 1}"})
+            dest = _edit_dest(f"{Path(base).stem}_part{i + 1}")
+            await media.cut_video(p, dest, bounds[i], bounds[i + 1], info)
+            out.append(dest)
+        return await _edited(out, f"Split {p.name} ({_vdesc(info)}) into {len(out)} parts at frame(s) {', '.join(map(str, pts))}:")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not split the video: {e}")
+
+
+@tool("trim_video",
+      "Keep one section of a video and drop the rest. Give the first frame to keep and the frame to stop before (0-based; end is exclusive), or the same as times in seconds. "
+      "Omit the start to keep from the beginning, omit the end to keep to the last frame. Saved as a new file; the original is untouched.",
+      {"path": _SRC, "start_frame": {"type": "integer"}, "end_frame": {"type": "integer", "description": "First frame NOT kept."},
+       "start_seconds": {"type": "number"}, "end_seconds": {"type": "number"}, "filename": {"type": "string"}}, ["path"])
+async def t_trim_video(ctx, a):
+    try:
+        p, info = await _open_video(ctx, a["path"])
+        start = _frame_arg(a, "start_frame", "start_seconds", info, 0)
+        end = min(_frame_arg(a, "end_frame", "end_seconds", info, info["frames"]), info["frames"])
+        if start < 0 or start >= end:
+            return err(f"Nothing to keep: start frame {start}, end frame {end}. The video has {_vdesc(info)}.")
+        if start == 0 and end == info["frames"]:
+            return err("That range is the whole video; nothing to trim.")
+        dest = _edit_dest(a.get("filename") or f"{p.stem}_trim")
+        await media.cut_video(p, dest, start, end, info)
+        return await _edited([dest], f"Kept frames {start}-{end - 1} of {p.name} ({_vdesc(info)}):")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not trim the video: {e}")
+
+
+@tool("join_videos",
+      "Join two or more videos end to end, in the order given, into one new video. Clips of a different size or frame rate are fitted to the first clip "
+      "(letterboxed, not stretched). Audio is kept only when every clip has audio.",
+      {"paths": {"type": "array", "items": {"type": "string"}, "description": "Videos in playback order (refs, attachment names or paths)."},
+       "filename": {"type": "string"}}, ["paths"])
+async def t_join_videos(ctx, a):
+    try:
+        refs = [r for r in a.get("paths") or [] if r]
+        if len(refs) < 2:
+            return err("Give at least two videos to join.")
+        if len(refs) > 40:
+            return err("Too many clips at once (max 40); join them in batches.")
+        opened = [await _open_video(ctx, r) for r in refs]
+        srcs, infos = [o[0] for o in opened], [o[1] for o in opened]
+        dest = _edit_dest(a.get("filename") or f"{srcs[0].stem}_joined")
+        audio = await media.concat_videos(srcs, dest, infos)
+        note = "" if audio or not any(i["audio"] for i in infos) else " Audio was dropped because not every clip has audio."
+        mixed = any((i["width"], i["height"], round(i["fps"], 2)) != (infos[0]["width"], infos[0]["height"], round(infos[0]["fps"], 2)) for i in infos)
+        if mixed:
+            note += " Clips differed in size or frame rate and were fitted to the first clip."
+        return await _edited([dest], f"Joined {len(srcs)} videos ({sum(i['frames'] for i in infos)} source frames).{note}")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not join the videos: {e}")
+
+
+@tool("extract_video_frame",
+      "Save one exact frame of a video as a PNG image (for example the last frame, to start the next clip from it). "
+      "frame is 0-based; a negative number counts from the end (-1 is the last frame). The image is also attached so you can see it.",
+      {"path": _SRC, "frame": {"type": "integer", "description": "Frame number (0-based, negative counts from the end). Default -1."},
+       "seconds": {"type": "number", "description": "A time in seconds, used if frame is not given."}, "filename": {"type": "string"}}, ["path"])
+async def t_extract_video_frame(ctx, a):
+    try:
+        p, info = await _open_video(ctx, a["path"])
+        n = _frame_arg(a, "frame", "seconds", info, -1)
+        if n < 0:
+            n += info["frames"]
+        if not 0 <= n < info["frames"]:
+            return err(f"Frame out of range: the video has {_vdesc(info)} (valid frames 0-{info['frames'] - 1}).")
+        dest = _edit_dest(a.get("filename") or f"{p.stem}_frame{n}", ".png")
+        await media.extract_frame(p, dest, n)
+        if not dest.exists():
+            return err(f"Frame {n} could not be read from the video.")
+        res = await _edited([dest], f"Saved frame {n} of {p.name} ({_vdesc(info)}):")
+        res.attach = [{"kind": "image", "path": str(dest)}]
+        return res
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not extract the frame: {e}")
+
+
 # ================================================================ web
 @tool("fetch_url", "Fetch a web page or text resource and return readable text. Use offset to page through long pages.",
       {"url": {"type": "string"}, "offset": {"type": "integer"}, "max_chars": {"type": "integer"}}, ["url"])
