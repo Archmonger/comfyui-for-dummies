@@ -894,6 +894,79 @@ async def t_get_datetime_now(ctx, a):
     return ToolResult(f"{now.strftime('%Y-%m-%d %H:%M:%S')} ({now.strftime('%A')}), timezone {now.tzname()} (UTC{now.strftime('%z')}); ISO 8601: {now.isoformat(timespec='seconds')}")
 
 
+@tool("list_conversations",
+      "List your most recent past chats with the user (newest first): id, title, last activity and how many messages each has. "
+      "Use the ids with search_conversations and get_messages to look back at earlier work.",
+      {"limit": {"type": "integer", "description": "How many conversations to list (default 20, max 100)."}})
+async def t_list_conversations(ctx, a):
+    from . import history, memories
+    rows = history.list_recent(min(100, max(1, int(a.get("limit") or 20))))
+    if not rows:
+        return ToolResult("No conversations yet.")
+    lines = []
+    for c in rows:
+        flags = (" [pinned]" if c.get("pinned") else "") + (" [archived]" if c.get("archived") else "") + (" [this chat]" if c["id"] == ctx.conv_id else "")
+        lines.append(f"{c['id']} | {c.get('title') or 'Untitled'} | last active {memories.fmt_time(c.get('updated'))} | {c['messages']} messages{flags}")
+    return ToolResult("\n".join(lines))
+
+
+@tool("search_conversations",
+      "Fuzzy-search the text of past chats (user messages, your replies, tool calls and tool results), in one conversation or in all of them. Tolerates typos and word stems. "
+      "Each hit shows the conversation, the message number it is in, who said it, and surrounding text; use get_messages with that number to read more around it.",
+      {"query": {"type": "string", "description": "Words or a phrase to look for, matched approximately."},
+       "conversation_id": {"type": "string", "description": "Limit the search to one conversation (id from list_conversations). Omit to search all."},
+       "chars_before": {"type": "integer", "description": "Characters of context before each match (default 200)."},
+       "chars_after": {"type": "integer", "description": "Characters of context after each match (default 200)."},
+       "max_results": {"type": "integer", "description": "Max hits to return (default 10, max 30)."}}, ["query"])
+async def t_search_conversations(ctx, a):
+    from . import history, memories
+    q = (a.get("query") or "").strip()
+    if not q:
+        return err("query is empty")
+    cid = None
+    if a.get("conversation_id"):
+        cid = history.resolve_id(a["conversation_id"])
+        if not cid:
+            return err(f"No conversation with id '{a['conversation_id']}'. Use list_conversations.")
+    clamp = lambda v, d: max(0, min(2000, int(v if v is not None else d)))
+    before, after = clamp(a.get("chars_before"), 200), clamp(a.get("chars_after"), 200)
+    hits = await asyncio.to_thread(history.search, q, cid, before, after, min(30, max(1, int(a.get("max_results") or 10))))
+    if not hits:
+        return ToolResult("No matches." + ("" if cid else " (All conversations were searched.)"))
+    out = []
+    for h in hits:
+        c = h["conv"]
+        out.append(f"[{c['id']}] \"{c.get('title') or 'Untitled'}\" · message #{h['num']} ({h['role']}, {memories.fmt_time(h['created'])}) · match {h['score']:.2f}\n{h['snippet']}")
+    return ToolResult("\n\n---\n\n".join(out))
+
+
+@tool("get_messages",
+      "Read a range of messages from a past (or the current) chat, by message number (1-based, as shown by search_conversations; list_conversations gives the totals). "
+      "Walk a conversation by calling it repeatedly with consecutive ranges. Long messages are clipped; attachments are listed by name.",
+      {"conversation_id": {"type": "string"},
+       "message_num_start": {"type": "integer", "description": "First message number (default 1)."},
+       "message_num_end": {"type": "integer", "description": "Last message number, inclusive (default start+9; at most 40 messages per call)."}}, ["conversation_id"])
+async def t_get_messages(ctx, a):
+    from . import history
+    cid = history.resolve_id(a["conversation_id"])
+    if not cid:
+        return err(f"No conversation with id '{a['conversation_id']}'. Use list_conversations.")
+    msgs = history.transcript(cid)
+    total = len(msgs)
+    if not total:
+        return ToolResult("That conversation has no messages.")
+    start = max(1, int(a.get("message_num_start") or 1))
+    end = int(a.get("message_num_end") or start + 9)
+    end = min(total, end, start + 39)
+    if start > total:
+        return err(f"Start {start} is past the end: that conversation has {total} messages.")
+    sel = [m for m in msgs if start <= m["num"] <= end]
+    per = max(800, 24000 // max(1, len(sel)))
+    head = f"Conversation {cid} \"{(store.get_conversation(cid) or {}).get('title', '')}\": messages {start}-{end} of {total}."
+    tail = f"\n\n(Next: message_num_start={end + 1})" if end < total else "\n\n(End of conversation.)"
+    return ToolResult(head + "\n\n" + "\n\n".join(history.fmt_message(m, per) for m in sel) + tail)
+
+
 @tool("list_memories",
       "List saved memories (id and text), newest last. Use limit=-1 (default) for all of them, or a positive number for only the most recent N.",
       {"limit": {"type": "integer", "description": "-1 for all (default), or the number of most recent memories to return."}}, [])
