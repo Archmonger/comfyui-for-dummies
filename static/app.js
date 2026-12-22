@@ -158,9 +158,14 @@ function handleEvent(ev) {
           else c.root.appendChild(mediaBlock(ev.display));
         }
         if (ev.present?.length) {
-          const blk = mediaBlock(ev.present); blk.classList.add("presented");
-          ev.present.forEach((p) => { if (p.caption) blk.appendChild(el("div", "pcap", esc(p.caption))); });
-          c.root.appendChild(blk);
+          // Results sit side by side and wrap; back-to-back display_result calls share one row instead of stacking.
+          let blk = c.root.lastElementChild;
+          if (!blk?.classList.contains("presented")) { blk = el("div", "media presented"); c.root.appendChild(blk); }
+          ev.present.forEach((p) => {
+            const item = el("figure", "pitem"); item.appendChild(mediaNode(p));
+            if (p.caption) item.appendChild(el("figcaption", "pcap", esc(p.caption)));
+            blk.appendChild(item);
+          });
         }
       }
       scrollDown(); break;
