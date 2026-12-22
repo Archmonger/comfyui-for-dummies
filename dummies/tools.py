@@ -6,6 +6,7 @@ import contextlib
 import ipaddress
 import json
 import re
+import shutil
 import socket
 import tempfile
 import time
@@ -607,6 +608,26 @@ async def t_list_files(ctx, a):
     entries = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
     lines = [f"{'[dir] ' if e.is_dir() else ''}{e.name}" + ("" if e.is_dir() else f"  ({e.stat().st_size} bytes)") for e in entries[:300]]
     return ToolResult(f"{p}\n" + "\n".join(lines))
+
+
+@tool("copy_to_input",
+      "Copy a file you already have (a generated result like 'output:name.png', an attachment, or a file in input/output/temp) into ComfyUI's input folder "
+      "so LoadImage/LoadVideo/LoadAudio nodes can use it. Returns the input filename to put in the node. Use this instead of downloading your own files by URL.",
+      {"path": {"type": "string"}, "filename": {"type": "string"}}, ["path"])
+async def t_copy_to_input(ctx, a):
+    p = resolve_ref((a["path"] or "").strip(), ctx.conv_id)
+    if not p or not p.is_file():
+        return err(f"File not found or not accessible: {a['path']} (use list_files, or a ref like 'output:name.png').")
+    dest_dir = ops.comfy_dirs()["input"]
+    if dest_dir.resolve() in p.resolve().parents:
+        return ToolResult(f"Already in the input folder. Use input filename '{p.resolve().relative_to(dest_dir.resolve()).as_posix()}'.")
+    name = store.safe_name(a.get("filename") or p.name)
+    dest = dest_dir / name
+    if dest.exists() and dest.read_bytes() != p.read_bytes():
+        dest = dest_dir / f"{uuid.uuid4().hex[:6]}_{name}"
+    if not dest.exists():
+        shutil.copyfile(p, dest)
+    return ToolResult(f"Copied to the input folder. Use input filename '{dest.name}' in LoadImage/LoadVideo/LoadAudio nodes ({dest.stat().st_size} bytes).")
 
 
 @tool("read_file", "Read a text file (attachment name, 'output:<path>', or a path). Use offset/limit (characters) to page.",

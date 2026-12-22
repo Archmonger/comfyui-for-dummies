@@ -273,7 +273,9 @@ def register(routes: web.RouteTableDef) -> None:
     @routes.get("/simple/api/media")
     async def media(request):
         ref = request.query.get("ref", "")
-        p = tools.resolve_ref(ref) if tools.MEDIA_REF.match(ref) else None   # refs only: never raw paths or names
+        if not tools.MEDIA_REF.match(ref) and ref.startswith("/"):
+            ref = tools.ref_for_path(ref) or ""   # legacy links stored in old chats used raw paths; only ones inside the allowed folders still resolve
+        p = tools.resolve_ref(ref) if tools.MEDIA_REF.match(ref) else None   # never bare names or paths outside the allowed folders
         if not p or not p.is_file() or not tools.is_servable(p):
             return web.Response(status=404, text="not found")
         # Always a download for navigations, so an uploaded .html/.svg can never run as a page on this origin.

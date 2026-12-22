@@ -51,6 +51,8 @@ async def main():
         check("media: raw outside path refused", (await get(str(TMP / "outside.txt"))).status == 404)
         check("media: traversal refused", (await get("output:../outside.txt")).status == 404)
         check("media: bare name refused", (await get("settings.json")).status == 404)
+        legacy = await get(str(TMP / "output/ok.txt"))
+        check("media: legacy abs path inside output still served", legacy.status == 200)
         ok = await get("output:ok.txt")
         check("media: output ref served", ok.status == 200 and await ok.text() == "fine")
         check("media: served as attachment", "attachment" in ok.headers.get("Content-Disposition", ""))
@@ -80,6 +82,9 @@ async def main():
     check("list_files output ok", not (await tools.REGISTRY["list_files"].handler(ctx, {"path": "output"})).is_error)
     res = await tools.REGISTRY["read_file"].handler(ctx, {"path": "/etc/passwd"})
     check("read_file /etc/passwd refused", res.is_error)
+    cp = await tools.REGISTRY["copy_to_input"].handler(ctx, {"path": "output:ok.txt"})
+    check("copy_to_input works", not cp.is_error and (TMP / "input/ok.txt").exists())
+    check("copy_to_input refuses outside", (await tools.REGISTRY["copy_to_input"].handler(ctx, {"path": "/etc/passwd"})).is_error)
     # 4 template names
     check("template traversal refused", comfy_ops.template_path("../../../../etc/passwd") is None and comfy_ops.template_path("a/b") is None)
     # 5 SSRF
