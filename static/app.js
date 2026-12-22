@@ -106,6 +106,7 @@ function handleEvent(ev) {
     case "user_message": return addUser(ev.message);
     case "memory_update": return addMemUpdate(ev.message);
     case "tools_update": return addToolsUpdate(ev.message);
+    case "model_switch": state.cur = null; return addModelSwitch(ev.message);
     case "assistant_start": {
       const c = ensureAssistant();
       c.bubble = null; c.text = ""; c.think = null; c.thinkText = ""; c.streaming = true;
@@ -301,6 +302,14 @@ function addToolsUpdate(m) {
   wrap.appendChild(d); $("#empty")?.remove(); messagesEl.appendChild(wrap); scrollDown();
 }
 
+// Informational only (never sent to the model): the user changed this chat's model while it was working.
+function addModelSwitch(m) {
+  const wrap = el("div", "msg assistant");
+  const d = el("div", "tool review ok");
+  d.innerHTML = `<summary style="display:flex;align-items:center;gap:8px;padding:6px 10px"><span class="tic"><svg class="g-main" viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M7 7h11l-3-3"/><path d="M17 17H6l3 3"/></svg></span><span class="tname">Model Switched</span><span class="brief">${esc(m.from)} → ${esc(m.to)}</span></summary>`;
+  wrap.appendChild(d); $("#empty")?.remove(); messagesEl.appendChild(wrap); scrollDown();
+}
+
 function addMemUpdate(m) {
   const wrap = el("div", "msg assistant");
   const d = el("details", "tool review ok");
@@ -368,6 +377,7 @@ function replayPersisted(msgs) {
     else if (m.role === "review") { state.cur = null; addReview(m); }
     else if (m.role === "memory_update") { state.cur = null; addMemUpdate(m); }
     else if (m.role === "tools_update") { state.cur = null; addToolsUpdate(m); }
+    else if (m.role === "model_switch") { state.cur = null; addModelSwitch(m); }
     else if (m.role === "error") { state.cur = null; handleEvent({ type: "error", message: m.text }); }
   }
   state.cur = null; markFinals();

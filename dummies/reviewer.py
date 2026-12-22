@@ -60,7 +60,7 @@ def _transcript(cid: str) -> tuple[str, int]:
     lines, last = [], 0
     for m in store.get_messages(cid):
         r = m["role"]
-        if r in ("review", "memory_update", "tools_update"):
+        if r in ("review", "memory_update", "tools_update", "model_switch"):
             continue
         last = m["id"]
         t = (m.get("text") or "").strip()
@@ -81,7 +81,7 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
     s = config.load_settings()
     if not s.get("memories_enabled", True) or store.get_conversation(conv_id) is None:
         return []
-    tail = [m for m in store.get_messages(conv_id) if m["role"] not in ("review", "memory_update", "tools_update")]
+    tail = [m for m in store.get_messages(conv_id) if m["role"] not in ("review", "memory_update", "tools_update", "model_switch")]
     if tail and tail[-1]["role"] == "error":   # stopped or failed turn: nothing trustworthy to learn from
         return []
     text, last = _transcript(conv_id)

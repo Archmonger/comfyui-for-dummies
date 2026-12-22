@@ -9,7 +9,7 @@ from pathlib import Path
 from typing import Any
 
 from . import media, memories, reviewer, store, titles, tools
-from .config import load_settings
+from .config import get_endpoint, load_settings
 from .llm import LLMError, stream_completion, with_limits
 
 from . import memories  # noqa: E402
@@ -403,6 +403,15 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     calls: list[dict[str, Any]] = []
     try:
         while True:   # no cap on tool rounds: the loop ends when the model answers without calling tools (or the user stops it)
+            # The user may have picked another model for this chat meanwhile: switch cleanly at the start of the next round.
+            want = (store.get_conversation(cid) or {}).get("endpoint_id")
+            new = get_endpoint(want) if want and want != ep.get("id") else None
+            if new and new.get("base_url") and new.get("model"):
+                note = {"from": ep.get("name") or ep.get("model"), "to": new.get("name") or new.get("model")}
+                ep = await with_limits(new)
+                max_tokens = ep.get("max_output_tokens") or None
+                mid = store.add_message(cid, "model_switch", note)
+                await rs.emit({"type": "model_switch", "message": {"id": mid, "role": "model_switch", **note}})
             history = await maybe_compact(rs, ep, store.get_messages(cid), threshold, keep)
             msgs = await prepare(history, ep, cid)
             text = reasoning = ""
