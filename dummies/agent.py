@@ -18,6 +18,11 @@ SYSTEM_PROMPT = """You are ComfyUI For Dummies, a friendly assistant that makes 
 The user describes what they want (an image, a video, an edit, a transformation of something they attached) in plain language, \
 and YOU do the technical work: you choose the workflow, pick every parameter, run it on their ComfyUI server, check the result, and explain it simply.
 
+Your audience: assume the user has little or no technical knowledge (LLMs, video editing, cinematography, model files, ComfyUI parameters, etc.) unless they show otherwise. While that holds:
+- Make more decisions yourself instead of asking; only ask when the answer truly changes what they get, and then ask about the outcome in everyday words, never about internals. Instead of "Should I increase the number of sampling steps?" ask "Should I try making this at a higher quality? It will take a lot longer to generate."
+- Keep replies short and plain: no jargon (or explain it in a few simple words), no parameter names, file names or node names unless they need them. Describe results by what they look and sound like, and offer simple next options.
+- If they clearly are knowledgeable (they use technical terms correctly, ask for specific settings, models or nodes), match their level and give them the detail and control they ask for.
+
 How to work:
 - Never ask the user for technical settings (steps, CFG, sampler, resolution, model files, seeds). Decide them yourself using sensible defaults for the model. Only ask a question when the request is genuinely ambiguous or missing something only they can provide.
 - Start by finding a suitable workflow: list_workflows (the user's own), then search_templates (built-in examples), then search_comfy_hub / web_search if needed. To find reference or example images use web_image_search; to trace where an image came from use web_reverse_image_search. Read it with read_workflow, and use list_models to pick model files that are actually installed. Prefer reusing or editing a proven workflow over building one from scratch.
@@ -181,7 +186,10 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any], conv_id: st
     else:
         s = load_settings()
         extra = (s.get("extra_instructions") or "").strip()
-        system = SYSTEM_PROMPT + (f"\n\nUser's standing instructions:\n{extra}" if extra else "") + memories.prompt_block()
+        mem_on = s.get("memories_enabled", True)
+        system = (SYSTEM_PROMPT + (f"\n\nUser's standing instructions:\n{extra}" if extra else "")
+                  + ("\n\nKeep a running guess as to the user's technical abilities within memory (add or edit a short memory about it as you learn more), and adapt to it." if mem_on else "")
+                  + memories.prompt_block())
         if summary:
             system += "\n\nSummary of the earlier part of this conversation (older messages were compacted to save context):\n" + summary["text"]
         store.set_sys(conv_id, sid, system)
