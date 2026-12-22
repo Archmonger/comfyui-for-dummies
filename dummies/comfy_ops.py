@@ -583,7 +583,10 @@ async def run_graph(
                 raise WorkflowError(_format_validation_error(j))
             pid = json.loads(text)["prompt_id"]
 
-        state = {"node": None, "value": 0, "max": 0, "titles": {k: (v.get("_meta") or {}).get("title") or v["class_type"] for k, v in graph.items()}}
+        # Overall progress across every sampling stage: planned total = sum of literal `steps` inputs in the graph.
+        planned = sum(int(v["inputs"]["steps"]) for v in graph.values()
+                      if isinstance((v.get("inputs") or {}).get("steps"), int) and not isinstance(v["inputs"]["steps"], bool))
+        state = {"done": 0, "node": None, "value": 0, "max": 0, "titles": {k: (v.get("_meta") or {}).get("title") or v["class_type"] for k, v in graph.items()}}
 
         async def ws_task():
             try:
@@ -596,6 +599,7 @@ async def run_graph(
                         if d.get("prompt_id") not in (None, pid):
                             continue
                         if j["type"] == "executing" and d.get("node"):
+                            state["done"] += state["max"]   # the previous stage finished
                             state.update(node=d["node"], value=0, max=0)
                         elif j["type"] == "progress":
                             state.update(value=d.get("value", 0), max=d.get("max", 0))
@@ -605,6 +609,8 @@ async def run_graph(
                             await on_progress({
                                 "stage": "running", "node": state["node"], "title": state["titles"].get(str(state["node"])),
                                 "value": state["value"], "max": state["max"],
+                                **({"total_value": state["done"] + state["value"], "total_max": max(planned, state["done"] + state["max"])}
+                                   if state["max"] and (planned > state["max"] or state["done"]) else {}),
                             })
             except asyncio.CancelledError:
                 raise

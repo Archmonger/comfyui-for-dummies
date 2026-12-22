@@ -138,9 +138,10 @@ function handleEvent(ev) {
       const d = state.cur?.tools[ev.id]; if (!d) break;
       const lab = $(".progress-label", d), bar = $(".progressbar", d);
       let t = ev.stage === "queued" ? "Queued…" : ev.stage === "starting" ? "Starting…" : `Running${ev.title ? ": " + ev.title : ""}`;
-      if (ev.max) { t += ` — step ${ev.value}/${ev.max}`; bar.hidden = false; $("div", bar).style.width = `${(100 * ev.value) / ev.max}%`; }
+      const tv = ev.total_max ? ev.total_value : ev.value, tm = ev.total_max || ev.max;   // overall across all stages when known
+      if (ev.max) { t += ev.total_max ? ` — step ${tv}/${tm} overall (stage ${ev.value}/${ev.max})` : ` — step ${ev.value}/${ev.max}`; bar.hidden = false; $("div", bar).style.width = `${(100 * tv) / tm}%`; }
       lab.textContent = t;
-      const st = $(".st", d); if (st && !d.classList.contains("ok") && !d.classList.contains("err")) st.textContent = ev.max ? `${ev.value} of ${ev.max}` : ev.stage === "queued" ? "queued…" : "running…";
+      const st = $(".st", d); if (st && !d.classList.contains("ok") && !d.classList.contains("err")) st.textContent = ev.max ? `${tv} of ${tm}` : ev.stage === "queued" ? "queued…" : "running…";
       break;
     }
     case "tool_result": {
