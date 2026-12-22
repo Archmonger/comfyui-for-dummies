@@ -239,7 +239,14 @@ function openMsgMenu(w, kind, getText, x, y) {
   const r = m.getBoundingClientRect();
   m.style.left = Math.max(8, Math.min(x - r.width / 2, innerWidth - r.width - 8)) + "px";
   m.style.top = Math.max(8, Math.min(y + 8, innerHeight - r.height - 8)) + "px";
-  setTimeout(() => document.addEventListener("pointerdown", closeMsgMenu, { once: true }), 0);
+  // Close on an outside press only: a press on the menu itself must survive until its click fires, otherwise the
+  // menu is removed on pointerdown and the click lands on whatever is behind it.
+  const outside = (e) => { if (e.target.closest(".ctx-menu")) return; document.removeEventListener("pointerdown", outside, true); closeMsgMenu(); e.preventDefault(); e.stopPropagation(); };
+  setTimeout(() => document.addEventListener("pointerdown", outside, true), 0);
+  // The finger that opened the menu lifts right after: swallow that click and any ghost click for a moment.
+  const swallow = (e) => { if (!e.target.closest(".ctx-menu")) { e.preventDefault(); e.stopPropagation(); } };
+  document.addEventListener("click", swallow, true);
+  setTimeout(() => document.removeEventListener("click", swallow, true), 450);
 }
 function closeMsgMenu() { document.querySelectorAll(".ctx-menu").forEach((n) => n.remove()); }
 // The final response of each turn (the last text bubble before the next user message) gets copy actions.

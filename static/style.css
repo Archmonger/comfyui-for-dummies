@@ -432,3 +432,4 @@ body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: 95%; }
 @media (max-width: 760px) {
   #composer #endpoint-select, #composer .dd-btn.dd-inline { width: auto; max-width: 100%; min-width: 0; margin-left: auto; justify-self: auto; }
 }
+.ctx-menu, .ctx-menu * { touch-action: manipulation; }
