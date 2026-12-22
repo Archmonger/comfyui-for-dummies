@@ -730,7 +730,7 @@ function enhanceCombo(inp, getOptions) {
 
 // ------------------------------------------------------------------ settings
 let draft = null, epIndex = 0;
-const EFFORTS = ["", "off", "minimal", "low", "medium", "high", "xhigh"];
+const EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 const applyWide = () => document.body.classList.toggle("wide-chat", !!state.settings?.wide_chat);
 async function loadSettings() {

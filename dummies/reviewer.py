@@ -90,7 +90,7 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
     _reviewed[conv_id] = last
     rid = s.get("memory_reviewer_endpoint") or ""
     ep = (config.get_endpoint(rid) if rid else None) or ep
-    ep = await llm.with_limits({**ep, "reasoning_effort": "off" if ep.get("reasoning_effort") else ""})
+    ep = await llm.with_limits(llm.minimal_thinking(ep))
     timeout = max(10, int(s.get("memory_review_timeout") or 120))
     specs = [{"name": t.name, "description": t.description, "parameters": t.parameters}
              for n, t in tools.REGISTRY.items() if n in MEMORY_TOOLS]

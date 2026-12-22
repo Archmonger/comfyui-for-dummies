@@ -7,11 +7,11 @@ import time
 from typing import Any
 
 from . import config, store
-from .llm import stream_completion
+from .llm import minimal_thinking, stream_completion
 
 
 async def _complete(ep: dict[str, Any], system: str, user: str, max_tokens: int = 400) -> str:
-    ep = {**ep, "reasoning_effort": "off" if ep.get("reasoning_effort") else ""}
+    ep = minimal_thinking(ep)
     text = ""
     msgs = [{"role": "system", "text": system}, {"role": "user", "parts": [{"type": "text", "text": user}]}]
     async for ev in stream_completion(ep, msgs, [], max_tokens):

@@ -16,6 +16,7 @@ from __future__ import annotations
 import time
 
 import json
+import re
 from typing import Any, AsyncIterator
 
 import aiohttp
@@ -120,8 +121,8 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
     }
     if tools:
         body["tools"] = [{"type": "function", "function": t} for t in tools]
-    if ep.get("reasoning_effort"):
-        body["reasoning_effort"] = ep["reasoning_effort"]
+    if _effort(ep):
+        body["reasoning_effort"] = _effort(ep)
     headers = _headers(ep)
     if ep.get("api_key"):
         headers["Authorization"] = f"Bearer {ep['api_key']}"
@@ -216,8 +217,8 @@ async def _stream_responses(ep, messages, tools, max_tokens) -> AsyncIterator[di
         body["instructions"] = system
     if tools:
         body["tools"] = [{"type": "function", **t} for t in tools]
-    if ep.get("reasoning_effort"):
-        body["reasoning"] = {"effort": ep["reasoning_effort"], "summary": "auto"}
+    if _effort(ep):
+        body["reasoning"] = {"effort": _effort(ep), "summary": "auto"}
     headers = _headers(ep)
     if ep.get("api_key"):
         headers["Authorization"] = f"Bearer {ep['api_key']}"
@@ -298,7 +299,7 @@ async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[di
         body["tools"] = [
             {"name": t["name"], "description": t["description"], "input_schema": t["parameters"]} for t in tools
         ]
-    budgets = {"low": 2048, "medium": 8000, "high": 16000, "xhigh": 32000}
+    budgets = {"low": 2048, "medium": 8000, "high": 16000, "xhigh": 32000, "max": 32000}
     eff = (ep.get("reasoning_effort") or "").lower()
     if eff in budgets and max_tokens > budgets[eff] + 1024:
         body["thinking"] = {"type": "enabled", "budget_tokens": budgets[eff]}
@@ -341,7 +342,33 @@ async def _stream_anthropic(ep, messages, tools, max_tokens) -> AsyncIterator[di
 
 
 # ============================================================ public API
-def stream_completion(ep: dict[str, Any], messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int):
+def _effort(ep: dict[str, Any]) -> str:
+    """The reasoning effort to send. 'off' is our old spelling of the standard 'none'."""
+    e = str(ep.get("reasoning_effort") or "").strip().lower()
+    return "none" if e == "off" else e
+
+
+def minimal_thinking(ep: dict[str, Any]) -> dict[str, Any]:
+    """The endpoint with thinking turned down for quick background jobs (titles, memory review).
+    Models that reject the 'none' effort are retried with no effort setting at all."""
+    return {**ep, "reasoning_effort": "none" if ep.get("reasoning_effort") else "", "effort_optional": True}
+
+
+async def stream_completion(ep: dict[str, Any], messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int) -> AsyncIterator[dict[str, Any]]:
+    started = False
+    try:
+        async for ev in _stream(ep, messages, tools, max_tokens):
+            started = True
+            yield ev
+        return
+    except LLMError as e:
+        if started or not (ep.get("effort_optional") and _effort(ep) and "HTTP 4" in str(e) and re.search(r"reasoning|effort|thinking", str(e), re.I)):
+            raise
+    async for ev in _stream({**ep, "reasoning_effort": ""}, messages, tools, max_tokens):
+        yield ev
+
+
+def _stream(ep: dict[str, Any], messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int):
     fmt = ep["api_format"]
     if fmt == "openai_chat":
         return _stream_chat(ep, messages, tools, max_tokens)
