@@ -428,3 +428,7 @@ body.wide-chat .msg, body.wide-chat #composer-wrap { max-width: 95%; }
   body.composer-open #attach-preview { position: fixed; z-index: 1001; left: 28px; right: 28px; bottom: calc(100dvh - var(--vvh, 100dvh) + 84px); }
   #composer textarea { transition: none; }
 }
+/* mobile: model picker hugs the right when short, grows to full width when long */
+@media (max-width: 760px) {
+  #composer #endpoint-select, #composer .dd-btn.dd-inline { width: auto; max-width: 100%; min-width: 0; margin-left: auto; justify-self: auto; }
+}
