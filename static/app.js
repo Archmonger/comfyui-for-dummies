@@ -505,8 +505,25 @@ async function loadMemories() {
   const box = $("#mem-list"); const items = await api("/memories");
   box.innerHTML = items.length ? "" : '<p class="hint">No memories yet.</p>';
   for (const m of items) {
-    const row = el("div", "mem-row", `<span>${esc(m.text)}</span><button type="button" class="icon-btn" title="Remove">✕</button>`);
-    $("button", row).onclick = async () => { await api(`/memories/${m.id}`, { method: "DELETE" }); loadMemories(); };
+    const row = el("div", "mem-row", `<span>${esc(m.text)}</span><button type="button" class="icon-btn mem-edit" title="Edit">✎</button><button type="button" class="icon-btn mem-del" title="Remove">✕</button>`);
+    $(".mem-del", row).onclick = async () => { await api(`/memories/${m.id}`, { method: "DELETE" }); loadMemories(); };
+    $(".mem-edit", row).onclick = () => {
+      row.classList.add("editing");
+      row.innerHTML = `<textarea rows="3"></textarea><div class="mem-actions"><span class="mem-err"></span><button type="button" class="mem-cancel">Cancel</button><button type="button" class="mem-save">Save</button></div>`;
+      const ta = $("textarea", row); ta.value = m.text; ta.style.height = Math.min(320, ta.scrollHeight + 4) + "px"; ta.focus();
+      const save = async () => {
+        const text = ta.value.trim();
+        if (text === m.text) return loadMemories();
+        try {
+          const r = await fetch(`/simple/api/memories/${m.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
+          const j = await r.json().catch(() => ({}));
+          if (!r.ok) throw new Error(j.error || `Could not save (HTTP ${r.status})`);
+          loadMemories();
+        } catch (e) { $(".mem-err", row).textContent = e.message; }
+      };
+      $(".mem-save", row).onclick = save; $(".mem-cancel", row).onclick = () => loadMemories();
+      ta.onkeydown = (e) => { if (e.key === "Escape") { e.stopPropagation(); loadMemories(); } else if (e.key === "Enter" && (e.ctrlKey || e.metaKey)) { e.preventDefault(); save(); } };
+    };
     box.appendChild(row);
   }
 }

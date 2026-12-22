@@ -140,6 +140,19 @@ def register(routes: web.RouteTableDef) -> None:
         from . import memories
         return _json(memories.list_memories())
 
+    @routes.patch("/simple/api/memories/{mid}")
+    async def edit_memory(request):
+        from . import memories
+        body = await request.json()
+        text = str(body.get("text") or "").strip()
+        if not text:
+            return _json({"error": "A memory can't be empty. Remove it instead."}, status=400)
+        try:
+            ok = memories.edit(request.match_info["mid"], text)
+        except ValueError as e:
+            return _json({"error": str(e)}, status=400)
+        return _json({"ok": ok}) if ok else _json({"error": "That memory no longer exists."}, status=404)
+
     @routes.delete("/simple/api/memories/{mid}")
     async def del_memory(request):
         from . import memories

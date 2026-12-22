@@ -313,7 +313,15 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
 
 /* memories */
 .mem-row { display: flex; gap: 8px; align-items: flex-start; padding: 8px 10px; background: var(--bg-input); border-radius: 8px; margin-bottom: 6px; font-size: 13.5px; }
-.mem-row span { flex: 1; }
+.mem-row span { flex: 1; white-space: pre-wrap; overflow-wrap: anywhere; }
+.mem-row .icon-btn { font-size: 15px; color: var(--fg-dim); padding: 2px 6px; }
+.mem-row .icon-btn:hover { color: var(--fg); }
+.mem-row.editing { flex-direction: column; align-items: stretch; }
+.mem-row.editing textarea { width: 100%; box-sizing: border-box; resize: vertical; font: inherit; color: var(--fg); background: var(--bg); border: 1px solid var(--border, #444); border-radius: 6px; padding: 6px 8px; }
+.mem-actions { display: flex; gap: 8px; align-items: center; justify-content: flex-end; }
+.mem-actions .mem-err { flex: 1; color: var(--danger); font-size: 12.5px; }
+.mem-actions button { font: inherit; font-size: 13px; padding: 4px 12px; border-radius: 6px; border: 1px solid var(--border, #444); background: none; color: var(--fg); cursor: pointer; }
+.mem-actions .mem-save { background: var(--accent); border-color: transparent; color: var(--accent-fg); font-weight: 600; }
 .hint { color: var(--fg-dim); font-size: 13px; }
 
 /* mobile */
