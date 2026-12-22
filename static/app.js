@@ -522,6 +522,7 @@ async function send() {
       for (let n = from; n;) { const nx = n.nextElementSibling; n.remove(); n = nx; }
     }
     input.value = ""; autosize(); state.pending = []; renderPending();
+    if (isMobile()) setComposerOpen(false);
     await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts, ...(editFrom ? { edit_from: editFrom } : {}) } });
     setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
   } catch (e) { handleEvent({ type: "error", message: e.message }); }
@@ -536,11 +537,13 @@ $("#input").addEventListener("keydown", (e) => {
   const enterSends = state.settings?.send_on_enter !== false;
   if (enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
 });
-// Mobile: tapping anywhere outside the composer drops focus so the expanded input collapses again.
-document.addEventListener("pointerdown", (e) => {
-  if (!matchMedia("(max-width: 760px)").matches || e.target.closest("#composer, .dd-menu, dialog")) return;
-  const a = document.activeElement; if (a && a.closest?.("#composer")) a.blur();
-});
+// Mobile: focusing the input expands the composer to full screen; only the collapse button closes it (and blurs, so the keyboard hides).
+const isMobile = () => matchMedia("(max-width: 760px)").matches;
+const setComposerOpen = (open) => { document.body.classList.toggle("composer-open", open); if (!open) $("#input").blur(); };
+$("#input").addEventListener("focus", () => { if (isMobile()) setComposerOpen(true); });
+$("#collapse-btn").onclick = () => setComposerOpen(false);
+const vv = window.visualViewport;
+if (vv) { const fit = () => document.documentElement.style.setProperty("--vvh", vv.height + "px"); vv.addEventListener("resize", fit); fit(); }
 $("#send-btn").onclick = send;
 $("#new-chat").onclick = newChat;
 const mobile = () => matchMedia("(max-width: 760px)").matches;
