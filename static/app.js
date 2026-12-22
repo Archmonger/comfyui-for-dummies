@@ -508,7 +508,13 @@ async function streamRun(cid, from) {
   let n = from, finished = false;
   while (token === state.streamToken && !finished) {
     try {
-      const r = await fetch(`/simple/api/conversations/${cid}/stream?from=${n}`);
+      // Hidden tabs release their connection: browsers allow only ~6 per host, and idle SSE streams starve new page loads.
+      while (document.hidden && token === state.streamToken) await new Promise((res) => document.addEventListener("visibilitychange", res, { once: true }));
+      if (token !== state.streamToken) return;
+      const ac = new AbortController();
+      const onHide = () => { if (document.hidden) ac.abort(); };
+      document.addEventListener("visibilitychange", onHide);
+      const r = await fetch(`/simple/api/conversations/${cid}/stream?from=${n}`, { signal: ac.signal });
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
       while (token === state.streamToken) {
         const { value, done } = await reader.read(); if (done) break;
@@ -523,7 +529,9 @@ async function streamRun(cid, from) {
           if (ev.type === "done") { finished = true; }
         }
       }
-    } catch { await new Promise((r) => setTimeout(r, 1200)); }
+      document.removeEventListener("visibilitychange", onHide);
+    } catch (e) {
+      if (e?.name === "AbortError") continue; await new Promise((r) => setTimeout(r, 1200)); }
   }
   if (token === state.streamToken) {
     setRunning(false);
