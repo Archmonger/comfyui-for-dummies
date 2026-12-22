@@ -118,6 +118,26 @@ def register(routes: web.RouteTableDef) -> None:
             store.rename_conversation(cid, body.get("title", ""))
         return _json({"ok": True})
 
+    @routes.post("/simple/api/conversations/{cid}/fork")
+    async def fork_conv(request):
+        """Clone the chat up to a message. whole_turn also keeps the rest of that turn (the reply to that user message)."""
+        cid = request.match_info["cid"]
+        c = store.get_conversation(cid)
+        if not c:
+            return _json({"error": "not found"}, 404)
+        body = await request.json()
+        msgs = store.get_messages(cid)
+        i = next((k for k, m in enumerate(msgs) if m["id"] == body.get("message_id")), None)
+        if i is None or msgs[i]["role"] != "user":
+            return _json({"error": "That message no longer exists."}, 404)
+        if body.get("whole_turn"):
+            while i + 1 < len(msgs) and msgs[i + 1]["role"] != "user":
+                i += 1
+            if agent.is_running(cid) and i == len(msgs) - 1:
+                return _json({"error": "That reply is still being written. Fork it once it has finished."}, 409)
+        title = c["title"] if c["title"] == "New chat" else (c["title"][:110] + " (fork)")
+        return _json(store.fork_conversation(cid, msgs[i]["id"], title))
+
     @routes.post("/simple/api/conversations/{cid}/auto-rename")
     async def auto_rename(request):
         cid = request.match_info["cid"]

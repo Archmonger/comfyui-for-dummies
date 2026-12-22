@@ -208,6 +208,54 @@ def get_messages(cid: str) -> list[dict[str, Any]]:
     return out
 
 
+def fork_conversation(cid: str, upto_id: int, title: str) -> dict[str, Any]:
+    """A new conversation holding a copy of `cid` up to and including message `upto_id`.
+    Attachments are duplicated so that deleting either chat never breaks the other."""
+    src = get_conversation(cid)
+    if not src:
+        raise KeyError(cid)
+    db = _db()
+    rows = db.execute("SELECT * FROM messages WHERE conv_id=? AND id<=? ORDER BY id", (cid, upto_id)).fetchall()
+    new = create_conversation(title, src.get("endpoint_id"))
+    idmap: dict[int, int] = {}
+    for r in rows:
+        body = json.loads(r["body"])
+        if r["role"] == "user" and body.get("attachments"):
+            body["attachments"] = [_clone_attachment(a, new["id"]) for a in body["attachments"]]
+        if r["role"] == "summary" and body.get("upto"):   # points at the last message it replaced
+            body["upto"] = max((n for o, n in idmap.items() if o <= body["upto"]), default=0)
+        cur = db.execute("INSERT INTO messages(conv_id,role,body,created) VALUES(?,?,?,?)",
+                         (new["id"], r["role"], json.dumps(body, ensure_ascii=False), r["created"]))
+        idmap[r["id"]] = int(cur.lastrowid)
+    # Keep the frozen system prompt (and what the model was already told about memories/tools) when it still applies.
+    sysrow = db.execute("SELECT summary_id, system FROM conv_sys WHERE conv_id=?", (cid,)).fetchone()
+    if sysrow and (sysrow["summary_id"] == 0 or sysrow["summary_id"] in idmap):
+        db.execute("INSERT INTO conv_sys(conv_id,summary_id,system) VALUES(?,?,?)", (new["id"], idmap.get(sysrow["summary_id"], 0), sysrow["system"]))
+        for table in ("conv_mem", "conv_tools"):
+            snap = db.execute(f"SELECT snap FROM {table} WHERE conv_id=?", (cid,)).fetchone()
+            if snap:
+                db.execute(f"INSERT INTO {table}(conv_id,snap) VALUES(?,?)", (new["id"], snap["snap"]))
+    db.commit()
+    return get_conversation(new["id"])  # type: ignore[return-value]
+
+
+def _clone_attachment(a: dict[str, Any], conv_id: str) -> dict[str, Any]:
+    row = get_attachment(a.get("id", ""))
+    if not row:
+        return a
+    aid = uuid.uuid4().hex[:12]
+    folder = data_dir() / "attachments" / aid
+    try:
+        shutil.copytree(Path(row["path"]).parent, folder)
+    except Exception:
+        return a
+    path = str(folder / Path(row["path"]).name)
+    db = _db()
+    db.execute("INSERT INTO attachments(id,conv_id,name,kind,mime,size,path,comfy_name,created) VALUES(?,?,?,?,?,?,?,?,?)",
+               (aid, conv_id, row["name"], row["kind"], row["mime"], row["size"], path, row["comfy_name"], row["created"]))
+    return {**a, "id": aid, "path": path}
+
+
 def delete_messages_from(cid: str, message_id: int) -> None:
     db = _db()
     db.execute("DELETE FROM messages WHERE conv_id=? AND id>=?", (cid, message_id))

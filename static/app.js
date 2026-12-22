@@ -201,6 +201,7 @@ function addUser(m) {
 const ICON = {
   copy: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><rect x="9" y="9" width="11" height="11" rx="2"/><path d="M5 15V6a2 2 0 0 1 2-2h9"/></svg>',
   edit: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><path d="M12 20h9"/><path d="M16.5 3.5a2.1 2.1 0 0 1 3 3L7 19l-4 1 1-4Z"/></svg>',
+  fork: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="1.8" stroke-linecap="round" stroke-linejoin="round"><circle cx="6" cy="5" r="2.2"/><circle cx="6" cy="19" r="2.2"/><circle cx="18" cy="8" r="2.2"/><path d="M6 7.2v9.6"/><path d="M18 10.2c0 3.5-3 4.3-6 4.6-2.6.3-5 .6-5.8 2.2"/></svg>',
   check: '<svg viewBox="0 0 24 24" width="15" height="15" fill="none" stroke="currentColor" stroke-width="2" stroke-linecap="round" stroke-linejoin="round"><path d="M5 12l5 5 9-10"/></svg>',
 };
 async function copyText(t) {
@@ -213,9 +214,22 @@ function editMessage(w) {
   renderPending(); const i = $("#input"); i.value = m.text || ""; autosize(); i.focus(); i.setSelectionRange(i.value.length, i.value.length);
   document.body.classList.add("editing");
 }
+// Clone the chat up to this message into a new chat (an assistant reply keeps its whole turn) and open it.
+async function forkFrom(w, kind) {
+  let u = w;
+  while (u && !u.classList.contains("user")) u = u.previousElementSibling;
+  try {
+    if (!state.cid || !u?.dataset.mid) throw new Error("This message can't be forked yet. Try again once the reply has finished.");
+    const c = await api(`/conversations/${state.cid}/fork`, { method: "POST", body: { message_id: +u.dataset.mid, whole_turn: kind !== "user" } });
+    await openConv(c.id);
+    // A fork that ends on your own message has no reply yet: load it into the composer so it can be sent (or changed first).
+    if (kind === "user") { const last = [...messagesEl.querySelectorAll(".msg.user")].pop(); if (last) editMessage(last); }
+  } catch (e) { handleEvent({ type: "error", message: e.message }); }
+}
 function actionList(w, kind, getText) {
   const acts = [{ k: "copy", label: "Copy", run: (btn) => { copyText(getText()); if (btn) { btn.innerHTML = ICON.check; setTimeout(() => (btn.innerHTML = ICON.copy), 1200); } } }];
   if (kind === "user") acts.push({ k: "edit", label: "Edit", run: () => editMessage(w) });
+  acts.push({ k: "fork", label: "Fork conversation", run: () => forkFrom(w, kind) });
   return acts;
 }
 function attachActions(w, kind, getText) {
