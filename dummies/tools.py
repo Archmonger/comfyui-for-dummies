@@ -1029,6 +1029,8 @@ async def _edited(paths: list[Path], head: str) -> ToolResult:
         ref = ref_for_path(p) or str(p)
         if store.kind_for(p.name) == "video":
             lines.append(f"- {ref}  ({_vdesc(await media.video_info(p))})")
+        elif store.kind_for(p.name) == "audio":
+            lines.append(f"- {ref}  ({_adesc(await media.audio_info(p))})")
         else:
             lines.append(f"- {ref}")
         display.append({"kind": store.kind_for(p.name), "url": media_url(ref), "name": p.name, "ref": ref})
@@ -1144,6 +1146,204 @@ async def t_extract_video_frame(ctx, a):
         raise
     except Exception as e:
         return err(f"Could not extract the frame: {e}")
+
+
+# ================================================================ audio editing
+_ASRC = {"type": "string", "description": "Audio to edit: an output ref like 'output:song.mp3', an attachment name, or a path. A video with sound works too (its soundtrack is used)."}
+_ANAME = {"type": "string", "description": "Name for the new file. Its extension picks the format (.mp3, .wav, .flac, .ogg, .m4a, .opus); default keeps the source format (wav when the source is a video)."}
+
+
+def _adesc(info: dict[str, Any]) -> str:
+    return f"{info['duration']:.2f}s, {info['sample_rate']} Hz, {'mono' if info['channels'] == 1 else 'stereo' if info['channels'] == 2 else str(info['channels']) + ' channels'}"
+
+
+async def _open_audio(ctx: ToolContext, ref: str) -> tuple[Path, dict[str, Any]]:
+    p = await resolve_media_arg(ctx, (ref or "").strip(), ".mp3")
+    return p, await media.audio_info(p)
+
+
+def _audio_dest(src: Path, filename: Any, default_stem: str, fmt: Any = None) -> Path:
+    name = str(filename or default_stem)
+    ext = ("." + str(fmt).lower().lstrip(".")) if fmt else Path(name).suffix.lower()
+    if ext not in media.AUDIO_CODECS:
+        if fmt:
+            raise ValueError(f"unsupported format {fmt!r}; use one of {', '.join(e[1:] for e in media.AUDIO_CODECS)}")
+        ext = src.suffix.lower() if src.suffix.lower() in media.AUDIO_CODECS else ".wav"
+    stem = Path(name).stem if Path(name).suffix.lower() in media.AUDIO_CODECS or Path(name).suffix.lower() == src.suffix.lower() else name
+    return _edit_dest(stem, ext)
+
+
+def _num(a: dict[str, Any], key: str, default: float = 0.0) -> float:
+    return default if a.get(key) is None else float(a[key])
+
+
+@tool("trim_audio",
+      "Keep one section of an audio file and drop the rest, by start and end time in seconds. Omit the start to keep from the beginning, omit the end to keep to the end. "
+      "Saved as a new file; the original is untouched.",
+      {"path": _ASRC, "start_seconds": {"type": "number"}, "end_seconds": {"type": "number"}, "filename": _ANAME}, ["path"])
+async def t_trim_audio(ctx, a):
+    try:
+        p, info = await _open_audio(ctx, a["path"])
+        start, end = _num(a, "start_seconds"), min(_num(a, "end_seconds", info["duration"]), info["duration"])
+        if start < 0 or start >= end:
+            return err(f"Nothing to keep: start {start:g}s, end {end:g}s. The audio is {_adesc(info)}.")
+        if start == 0 and end >= info["duration"]:
+            return err("That range is the whole file; nothing to trim.")
+        dest = _audio_dest(p, a.get("filename"), f"{p.stem}_trim")
+        await media.cut_audio(p, dest, start, end)
+        return await _edited([dest], f"Kept {start:g}s-{end:g}s of {p.name} ({_adesc(info)}):")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not trim the audio: {e}")
+
+
+@tool("split_audio",
+      "Cut an audio file into consecutive parts at the given times in seconds: at_seconds [30] on a 90s file gives 0-30s and 30-90s. Parts are saved as new files; the original is untouched.",
+      {"path": _ASRC, "at_seconds": {"type": "array", "items": {"type": "number"}, "description": "Split points in seconds."},
+       "filename": {"type": "string", "description": "Base name for the parts (default: the source name). '_part1', '_part2'… is appended."}}, ["path", "at_seconds"])
+async def t_split_audio(ctx, a):
+    try:
+        p, info = await _open_audio(ctx, a["path"])
+        pts = sorted({float(x) for x in a.get("at_seconds") or []})
+        if not pts:
+            return err("Give at least one split point in at_seconds.")
+        if pts[0] <= 0 or pts[-1] >= info["duration"]:
+            return err(f"Split points must be inside the audio, which is {_adesc(info)}.")
+        bounds = [0.0] + pts + [info["duration"]]
+        base, out = Path(a.get("filename") or p.stem), []
+        for i in range(len(bounds) - 1):
+            await ctx.progress({"stage": "running", "title": f"Writing part {i + 1} of {len(bounds) - 1}"})
+            dest = _audio_dest(p, f"{base.stem}_part{i + 1}{base.suffix if base.suffix.lower() in media.AUDIO_CODECS else ''}", "")
+            await media.cut_audio(p, dest, bounds[i], bounds[i + 1])
+            out.append(dest)
+        return await _edited(out, f"Split {p.name} ({_adesc(info)}) into {len(out)} parts at {', '.join(f'{x:g}s' for x in pts)}:")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not split the audio: {e}")
+
+
+@tool("join_audio",
+      "Join two or more audio files end to end, in the order given, into one new file. Optionally put silence between them. "
+      "The result uses the first clip's sample rate and mono/stereo layout.",
+      {"paths": {"type": "array", "items": {"type": "string"}, "description": "Audio files in playback order (refs, attachment names or paths)."},
+       "gap_seconds": {"type": "number", "description": "Silence inserted between clips (default 0)."}, "filename": _ANAME}, ["paths"])
+async def t_join_audio(ctx, a):
+    try:
+        refs = [r for r in a.get("paths") or [] if r]
+        if len(refs) < 2:
+            return err("Give at least two audio files to join.")
+        if len(refs) > 60:
+            return err("Too many clips at once (max 60); join them in batches.")
+        opened = [await _open_audio(ctx, r) for r in refs]
+        srcs, infos = [o[0] for o in opened], [o[1] for o in opened]
+        gap = max(0.0, min(_num(a, "gap_seconds"), 600.0))
+        dest = _audio_dest(srcs[0], a.get("filename"), f"{srcs[0].stem}_joined")
+        await media.concat_audio(srcs, dest, infos, gap)
+        return await _edited([dest], f"Joined {len(srcs)} audio files" + (f" with {gap:g}s of silence between them" if gap else "") + ":")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not join the audio: {e}")
+
+
+@tool("mix_audio",
+      "Play two or more audio files on top of each other in one new file (for example a voice over background music). Each track can have its own volume and start time. "
+      "The result is as long as the longest track unless length is 'first' (cut or padded to the first track).",
+      {"paths": {"type": "array", "items": {"type": "string"}, "description": "Tracks to layer (refs, attachment names or paths)."},
+       "volumes_db": {"type": "array", "items": {"type": "number"}, "description": "Volume change per track in decibels, same order as paths (0 = unchanged, -12 = much quieter background). Default 0 for all."},
+       "start_seconds": {"type": "array", "items": {"type": "number"}, "description": "When each track starts, same order as paths. Default 0 for all."},
+       "length": {"type": "string", "enum": ["longest", "first"]}, "filename": _ANAME}, ["paths"])
+async def t_mix_audio(ctx, a):
+    try:
+        refs = [r for r in a.get("paths") or [] if r]
+        if len(refs) < 2:
+            return err("Give at least two audio files to mix.")
+        if len(refs) > 16:
+            return err("Too many tracks at once (max 16).")
+        opened = [await _open_audio(ctx, r) for r in refs]
+        srcs, infos = [o[0] for o in opened], [o[1] for o in opened]
+        fill = lambda key: ([float(x) for x in a.get(key) or []] + [0.0] * len(srcs))[:len(srcs)]
+        vols, offs = [max(-60.0, min(v, 30.0)) for v in fill("volumes_db")], [max(0.0, o) for o in fill("start_seconds")]
+        ends = [o + i["duration"] for o, i in zip(offs, infos)]
+        length = ends[0] if a.get("length") == "first" else max(ends)
+        dest = _audio_dest(srcs[0], a.get("filename"), f"{srcs[0].stem}_mix")
+        await media.mix_audio(srcs, dest, infos, vols, offs, length)
+        return await _edited([dest], f"Mixed {len(srcs)} tracks (volumes {', '.join(f'{v:+g} dB' for v in vols)}; starts {', '.join(f'{o:g}s' for o in offs)}):")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not mix the audio: {e}")
+
+
+@tool("adjust_audio",
+      "Change how an audio file sounds: make it louder or quieter, even out its loudness, fade it in or out, or speed it up / slow it down without changing pitch. "
+      "Any combination in one call. Saved as a new file; the original is untouched.",
+      {"path": _ASRC, "volume_db": {"type": "number", "description": "Volume change in decibels (+6 is about twice as loud, -6 about half)."},
+       "normalize": {"type": "boolean", "description": "Even out to a standard loudness (-16 LUFS). Good for quiet or uneven recordings."},
+       "fade_in_seconds": {"type": "number"}, "fade_out_seconds": {"type": "number"},
+       "speed": {"type": "number", "description": "Playback speed, 0.5-2.0 (1 = unchanged). Pitch is preserved."}, "filename": _ANAME}, ["path"])
+async def t_adjust_audio(ctx, a):
+    try:
+        p, info = await _open_audio(ctx, a["path"])
+        vol, speed = max(-60.0, min(_num(a, "volume_db"), 30.0)), _num(a, "speed", 1.0)
+        fi, fo, norm = max(0.0, _num(a, "fade_in_seconds")), max(0.0, _num(a, "fade_out_seconds")), bool(a.get("normalize"))
+        if not 0.5 <= speed <= 2.0:
+            return err("speed must be between 0.5 and 2.0.")
+        if not (vol or norm or fi or fo or speed != 1.0):
+            return err("Nothing to change: give volume_db, normalize, fade_in_seconds, fade_out_seconds or speed.")
+        if fi + fo > info["duration"] / speed:
+            return err(f"The fades are longer than the audio ({_adesc(info)}).")
+        dest = _audio_dest(p, a.get("filename"), f"{p.stem}_adjusted")
+        await media.adjust_audio(p, dest, info, volume_db=vol, normalize=norm, speed=speed, fade_in=fi, fade_out=fo)
+        did = [f"speed x{speed:g}"] * (speed != 1.0) + ["normalized loudness"] * norm + [f"volume {vol:+g} dB"] * bool(vol) + [f"{fi:g}s fade in"] * bool(fi) + [f"{fo:g}s fade out"] * bool(fo)
+        return await _edited([dest], f"Adjusted {p.name} ({_adesc(info)}): {', '.join(did)}.")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not adjust the audio: {e}")
+
+
+@tool("convert_audio",
+      "Save audio in another format (mp3, wav, flac, ogg, m4a, opus). Also pulls the soundtrack out of a video: give the video as path.",
+      {"path": _ASRC, "format": {"type": "string", "enum": [e[1:] for e in media.AUDIO_CODECS]}, "filename": {"type": "string"}}, ["path", "format"])
+async def t_convert_audio(ctx, a):
+    try:
+        p, info = await _open_audio(ctx, a["path"])
+        dest = _audio_dest(p, Path(str(a.get("filename") or p.stem)).stem, p.stem, a.get("format"))
+        await media.audio_graph([p], dest, "[0:a]anull[a]")
+        return await _edited([dest], f"Saved the audio of {p.name} ({_adesc(info)}) as {dest.suffix[1:]}:")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not convert the audio: {e}")
+
+
+@tool("set_video_audio",
+      "Put a soundtrack on a video, or remove its sound. Give audio to replace the video's sound with it (or, with mix true, to add it on top of the existing sound); "
+      "omit audio to make the video silent. The picture is not re-encoded. Audio longer than the video is cut off; shorter audio is followed by silence.",
+      {"path": _SRC, "audio": {"type": "string", "description": "Audio file (or a video whose sound to use). Omit to remove the sound."},
+       "mix": {"type": "boolean", "description": "Keep the video's existing sound and add the new audio on top (default false = replace)."},
+       "volume_db": {"type": "number", "description": "Volume change for the new audio in decibels (default 0)."}, "filename": {"type": "string"}}, ["path"])
+async def t_set_video_audio(ctx, a):
+    try:
+        p, info = await _open_video(ctx, a["path"])
+        ap = None
+        if (a.get("audio") or "").strip():
+            ap, _ = await _open_audio(ctx, a["audio"])
+        elif not info["audio"]:
+            return err("That video already has no sound.")
+        ext = p.suffix.lower() if p.suffix.lower() in (".mp4", ".mov", ".mkv") else ".mp4"
+        dest = _edit_dest(a.get("filename") or f"{p.stem}_{'audio' if ap else 'silent'}", ext)
+        mix = bool(a.get("mix"))
+        await media.set_video_audio(p, dest, info, ap, mix=mix, volume_db=max(-60.0, min(_num(a, "volume_db"), 30.0)))
+        head = "Removed the sound from" if not ap else f"Mixed {ap.name} into" if mix and info["audio"] else f"Set {ap.name} as the sound of"
+        return await _edited([dest], f"{head} {p.name}:")
+    except asyncio.CancelledError:
+        raise
+    except Exception as e:
+        return err(f"Could not change the video's audio: {e}")
 
 
 # ================================================================ web

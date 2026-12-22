@@ -261,3 +261,100 @@ async def concat_videos(srcs: list[Path], dest: str | Path, infos: list[dict[str
 async def extract_frame(src: str | Path, dest: str | Path, frame: int) -> None:
     """Save one exact frame (0-based) as a lossless image."""
     await _ffmpeg("-i", str(src), "-vf", f"select=eq(n\\,{frame})", "-frames:v", "1", "-update", "1", str(dest), timeout=600)
+
+
+# ---------------------------------------------------------------- audio editing
+AUDIO_CODECS: dict[str, list[str]] = {
+    ".wav": ["-c:a", "pcm_s16le"], ".flac": ["-c:a", "flac"], ".mp3": ["-c:a", "libmp3lame", "-q:a", "2"],
+    ".ogg": ["-c:a", "libvorbis", "-q:a", "6"], ".m4a": ["-c:a", "aac", "-b:a", "192k"], ".opus": ["-c:a", "libopus", "-b:a", "128k"],
+}
+
+
+async def audio_info(path: str | Path) -> dict[str, Any]:
+    """Duration, sample rate and channel count of the first audio stream (works on videos with sound too)."""
+    if not shutil.which("ffprobe") or not shutil.which("ffmpeg"):
+        raise RuntimeError("ffmpeg/ffprobe are not installed on the ComfyUI host")
+    code, out, err = await _run(
+        "ffprobe", "-v", "error", "-select_streams", "a:0", "-show_entries",
+        "stream=codec_name,sample_rate,channels,duration:format=duration", "-print_format", "json", str(path))
+    d = json.loads(out or b"{}")
+    streams = d.get("streams") or []
+    if code or not streams:
+        raise RuntimeError("no audio found in that file" + (f": {err.decode(errors='ignore')[-200:]}" if err.strip() else ""))
+    s = streams[0]
+    dur = 0.0
+    for v in (s.get("duration"), (d.get("format") or {}).get("duration")):
+        try:
+            dur = float(v)
+        except (TypeError, ValueError):
+            dur = 0.0
+        if dur > 0:
+            break
+    return {"duration": dur, "sample_rate": int(s.get("sample_rate") or 44100), "channels": int(s.get("channels") or 2), "codec": s.get("codec_name") or ""}
+
+
+async def audio_graph(srcs: list[Path], dest: str | Path, graph: str, extra: list[str] | None = None) -> None:
+    """Run a filter graph that ends in [a] over `srcs` and encode it by the extension of `dest`."""
+    args: list[str] = []
+    for s in srcs:
+        args += ["-i", str(s)]
+    await _ffmpeg(*args, "-filter_complex", graph, "-map", "[a]", "-vn", *(extra or []), *AUDIO_CODECS[Path(dest).suffix.lower()], str(dest))
+
+
+def _alayout(info: dict[str, Any]) -> str:
+    return f"aresample={info['sample_rate']},aformat=sample_fmts=fltp:channel_layouts={'mono' if info['channels'] == 1 else 'stereo'}"
+
+
+async def cut_audio(src: Path, dest: str | Path, start: float, end: float) -> None:
+    await audio_graph([src], dest, f"[0:a]atrim=start={start:.6f}:end={end:.6f},asetpts=PTS-STARTPTS[a]")
+
+
+async def concat_audio(srcs: list[Path], dest: str | Path, infos: list[dict[str, Any]], gap: float = 0.0) -> None:
+    """Join clips end to end at the first one's sample rate and channel layout, with optional silence between them."""
+    fc = ""
+    for i in range(len(srcs)):
+        pad = f",apad=pad_dur={gap:.6f}" if gap > 0 and i < len(srcs) - 1 else ""
+        fc += f"[{i}:a]{_alayout(infos[0])}{pad}[a{i}];"
+    fc += "".join(f"[a{i}]" for i in range(len(srcs))) + f"concat=n={len(srcs)}:v=0:a=1[a]"
+    await audio_graph(srcs, dest, fc)
+
+
+async def mix_audio(srcs: list[Path], dest: str | Path, infos: list[dict[str, Any]], volumes_db: list[float], offsets: list[float], length: float) -> None:
+    """Play clips on top of each other, each with its own volume and start time; output lasts `length` seconds."""
+    fc = ""
+    for i in range(len(srcs)):
+        delay = f",adelay={round(offsets[i] * 1000)}:all=1" if offsets[i] > 0 else ""
+        fc += f"[{i}:a]{_alayout(infos[0])},volume={volumes_db[i]:.3f}dB{delay}[a{i}];"
+    fc += "".join(f"[a{i}]" for i in range(len(srcs)))
+    fc += f"amix=inputs={len(srcs)}:duration=longest:normalize=0,alimiter=limit=0.97,apad,atrim=end={length:.6f}[a]"
+    await audio_graph(srcs, dest, fc)
+
+
+async def adjust_audio(src: Path, dest: str | Path, info: dict[str, Any], *, volume_db: float = 0.0, normalize: bool = False,
+                       speed: float = 1.0, fade_in: float = 0.0, fade_out: float = 0.0) -> None:
+    chain = []
+    if speed != 1.0:
+        chain.append(f"atempo={speed:.6f}")
+    if normalize:
+        chain.append("loudnorm=I=-16:TP=-1.5:LRA=11")
+    if volume_db:
+        chain.append(f"volume={volume_db:.3f}dB")
+    if fade_in > 0:
+        chain.append(f"afade=t=in:st=0:d={fade_in:.6f}")
+    if fade_out > 0:
+        chain.append(f"afade=t=out:st={max(0.0, info['duration'] / speed - fade_out):.6f}:d={fade_out:.6f}")
+    await audio_graph([src], dest, f"[0:a]{','.join(chain) or 'anull'}[a]", ["-ar", str(info["sample_rate"])])
+
+
+async def set_video_audio(video: Path, dest: str | Path, vinfo: dict[str, Any], audio: Path | None, *, mix: bool = False, volume_db: float = 0.0) -> None:
+    """Replace (or mix into, or remove) a video's soundtrack. The picture is copied untouched; the sound is fitted to the video's length."""
+    if audio is None:
+        await _ffmpeg("-i", str(video), "-map", "0:v:0", "-c:v", "copy", "-an", str(dest))
+        return
+    dur = vinfo["frames"] / vinfo["fps"]
+    fc = f"[1:a]volume={volume_db:.3f}dB,aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo,apad,atrim=end={dur:.6f}[n]"
+    if mix and vinfo["audio"]:
+        fc += f";[0:a]aresample=48000,aformat=sample_fmts=fltp:channel_layouts=stereo[o];[o][n]amix=inputs=2:duration=longest:normalize=0,alimiter=limit=0.97,atrim=end={dur:.6f}[a]"
+    else:
+        fc += ";[n]anull[a]"
+    await _ffmpeg("-i", str(video), "-i", str(audio), "-filter_complex", fc, "-map", "0:v:0", "-map", "[a]", "-c:v", "copy", "-c:a", "aac", "-b:a", "192k", str(dest))
