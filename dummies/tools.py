@@ -136,7 +136,7 @@ def allowed_roots() -> list[Path]:
 def resolve_ref(ref: str, conv_id: str | None = None) -> Path | None:
     """Map an attachment id/name, 'output:sub/file', or a plain path to a real file."""
     p = _resolve_ref(ref.strip(), conv_id)
-    return p if p and p.exists() and is_servable(p) else None
+    return p if p and p.is_file() and is_servable(p) else None   # a folder ('output:') is not something to read or show
 
 
 def _resolve_ref(ref: str, conv_id: str | None) -> Path | None:
@@ -169,9 +169,37 @@ def is_servable(p: Path) -> bool:
 
 def _ip_public(ip: str) -> bool:
     a = ipaddress.ip_address(ip.split("%")[0])
-    if a.version == 6 and a.ipv4_mapped:
-        a = a.ipv4_mapped
+    if a.version == 6:
+        # IPv6 forms that carry an IPv4 address reach that IPv4 host: judge them by it
+        inner = a.ipv4_mapped or a.sixtofour or (a.teredo[1] if a.teredo else None)
+        if inner is None and any(a in n for n in _V4_IN_V6):
+            inner = ipaddress.ip_address(int(a) & 0xFFFFFFFF)
+        if inner is not None:
+            a = inner
     return a.is_global and not a.is_multicast
+
+
+# NAT64 (well-known and local-use prefixes) and IPv4-translated (SIIT) addresses: the last 32 bits are an IPv4 address
+_V4_IN_V6 = [ipaddress.ip_network(n) for n in ("64:ff9b::/96", "64:ff9b:1::/48", "::ffff:0:0:0/96")]
+
+
+def _why(e: BaseException) -> str:
+    """Text of an exception for the model; timeouts have none of their own."""
+    if isinstance(e, asyncio.TimeoutError):
+        return "timed out (the server took too long to answer)"
+    return str(e) or type(e).__name__
+
+
+def _as_list(v: Any) -> list[Any]:
+    """A list argument that the model may have sent as a single value or as text ('48', '[12, 48]', '12, 48')."""
+    if v is None or v == "":
+        return []
+    if isinstance(v, str):
+        try:
+            v = json.loads(v)
+        except ValueError:
+            return [x.strip() for x in v.split(",") if x.strip()]
+    return list(v) if isinstance(v, (list, tuple)) else [v]
 
 
 async def _check_public_url(url: str) -> None:
@@ -278,7 +306,7 @@ def html_to_text(html: str) -> str:
         from bs4 import BeautifulSoup  # type: ignore
 
         soup = BeautifulSoup(html, "html.parser")
-        for t in soup(["script", "style", "noscript", "svg", "nav", "footer", "header", "form"]):
+        for t in soup(["script", "style", "noscript", "svg", "nav", "footer", "header"]):   # not <form>: ASP.NET pages wrap the whole body in one
             t.decompose()
         title = soup.title.get_text(strip=True) if soup.title else ""
         text = soup.get_text("\n", strip=True)
@@ -313,8 +341,9 @@ async def t_delete_workflow(ctx, a):
     clean = ops.safe_wf_name(name)
     root = ops.user_workflows_dir().resolve()
     ours = ops.our_workflows_dir()
-    cands = [ours / f"{clean}.api.json", ours / f"{clean}.api.json.bak", ours / f"{clean}.meta.json",
-             root / f"{clean}.json", root / "ForDummies" / f"{clean}.json"]
+    cands = [ours / f"{clean}.api.json", ours / f"{clean}.api.json.bak", ours / f"{clean}.meta.json", root / "ForDummies" / f"{clean}.json"]
+    if not cands[0].exists():   # the name is ours first (as in load_workflow): a same-named workflow the user made in the editor stays
+        cands.append(root / f"{clean}.json")
     gone = []
     for p in cands:
         rp = p.resolve()
@@ -387,12 +416,18 @@ async def t_edit_workflow(ctx, a):
             graph[n].setdefault("inputs", {})[op["input"]] = op["value"]
             log.append(f"set {n}.{op['input']}")
         elif k == "add_node":
+            if not n.strip():
+                return err("add_node needs `node`: the id for the new node (a number not used yet).")
+            if not op.get("class_type"):
+                return err("add_node needs `class_type`.")
             if n in graph:
                 return err(f"Node id {n} already exists.")
             graph[n] = {"class_type": op["class_type"], "inputs": op.get("inputs") or {}}
             log.append(f"added {n} ({op['class_type']})")
         elif k == "remove_node":
-            graph.pop(n, None)
+            if n not in graph:
+                return err(f"No node {n}.")
+            graph.pop(n)
             for node in graph.values():
                 for key, v in list(node.get("inputs", {}).items()):
                     if ops._is_link(v) and str(v[0]) == n:
@@ -435,8 +470,8 @@ async def t_run_workflow(ctx, a):
         import copy
 
         graph = copy.deepcopy(graph)
-        notes = ops.apply_inputs(graph, a.get("inputs") or {})
         info = await ops.object_info()
+        notes = ops.apply_inputs(graph, a.get("inputs") or {}, info)
         problems = await ops.validate_fresh(graph)
         if problems:
             return err("Workflow has problems; not run:\n- " + "\n- ".join(problems[:40]))
@@ -547,9 +582,10 @@ async def t_delete_model(ctx, a):
         return err(f"Unknown model folder '{folder}'. Only model folders (checkpoints, loras, vae, ...) are allowed.")
     for base in folder_paths.get_folder_paths(folder):
         root = Path(base).resolve()
-        p = (root / fn).resolve()
-        if root in p.parents and p.is_file():
-            size = p.stat().st_size
+        p = root / fn
+        folder_real = p.parent.resolve()   # the name itself is not resolved: deleting a link removes the link, not the file it points to
+        if p.name not in ("", ".", "..") and (folder_real == root or root in folder_real.parents) and (p.is_file() or p.is_symlink()):
+            size = p.stat().st_size if p.exists() else 0
             p.unlink()
             return ToolResult(f"Deleted {folder}/{fn} ({size / 1e6:.0f} MB).")
     return err(f"{folder}/{fn} not found.")
@@ -755,7 +791,7 @@ async def t_view_video(ctx, a):
         return ToolResult(head + "\nWhole video attached natively below.", attach=[{"kind": "video", "path": str(p)}])
     try:
         edge, qual, crop = media.clamp_edge(a.get("max_edge"), 768), media.clamp_quality(a.get("quality"), 85), media.parse_crop(a.get("crop"))
-        frames = await media.sample_frames(p, max_frames=int(a.get("max_frames") or 8), at=a.get("at"), max_edge=edge, quality=qual, crop=crop)
+        frames = await media.sample_frames(p, max_frames=int(a.get("max_frames") or 8), at=[float(t) for t in _as_list(a.get("at"))], max_edge=edge, quality=qual, crop=crop)
     except Exception as e:
         return err(f"Could not extract frames: {e}")
     if not frames:
@@ -790,11 +826,10 @@ def _color(c: Any, alpha: bool):
 
 
 def _load_image(p: Path):
-    from PIL import Image, ImageOps
+    from PIL import Image
 
-    im = Image.open(p)
-    im = ImageOps.exif_transpose(im)   # bake in camera rotation so pixel coordinates match what is seen
-    return im.convert("RGBA" if (im.mode in ("RGBA", "LA", "PA") or "transparency" in im.info) else "RGB")
+    with Image.open(p) as im:
+        return media.load_image(im)   # camera rotation baked in, so pixel coordinates match what view_image shows
 
 
 def _save_image(im, src: Path, filename: str | None, suffix: str, quality: Any = None) -> Path:
@@ -901,6 +936,8 @@ async def t_resize_image(ctx, a):
             out = ImageOps.pad(im, (tw, th), R, color=col if im.mode == "RGBA" else col[:3])
         else:
             out = ImageOps.contain(im, (tw, th), R)
+            if m > 1 and (out.width % m or out.height % m):   # the fitted side is rarely a multiple: round it down as promised
+                out = im.resize((max(m, out.width - out.width % m), max(m, out.height - out.height % m)), R)
         return out, f"Resized ({fit})."
     return await _image_edit(ctx, a, "resized", fn, "resize")
 
@@ -916,6 +953,8 @@ async def t_rotate_image(ctx, a):
         from PIL import Image
 
         deg, flip = float(a.get("degrees") or 0) % 360, a.get("flip")
+        if flip not in (None, "", "horizontal", "vertical"):
+            raise ValueError("flip must be 'horizontal' or 'vertical' (omit it for no flip)")
         if not deg and not flip:
             raise ValueError("give degrees and/or flip")
         if flip:
@@ -1057,12 +1096,12 @@ def _frame_arg(a: dict[str, Any], frame_key: str, sec_key: str, info: dict[str, 
     if a.get(frame_key) is not None:
         return int(a[frame_key])
     if a.get(sec_key) is not None:
-        return round(float(a[sec_key]) * info["fps"])
+        return media.frame_at(info, float(a[sec_key]))
     return default
 
 
 def _vdesc(info: dict[str, Any]) -> str:
-    return f"{info['frames']} frames, {info['fps']:.3g} fps, {info['frames'] / info['fps']:.2f}s, {info['width']}x{info['height']}, {'with' if info['audio'] else 'no'} audio"
+    return f"{info['frames']} frames, {info['fps']:.3g} fps, {media.frame_time(info, info['frames']):.2f}s, {info['width']}x{info['height']}, {'with' if info['audio'] else 'no'} audio"
 
 
 async def _edited(paths: list[Path], head: str) -> ToolResult:
@@ -1094,7 +1133,7 @@ async def _open_video(ctx: ToolContext, ref: str) -> tuple[Path, dict[str, Any]]
 async def t_split_video(ctx, a):
     try:
         p, info = await _open_video(ctx, a["path"])
-        pts = [int(x) for x in a.get("at_frames") or []] or [round(float(x) * info["fps"]) for x in a.get("at_seconds") or []]
+        pts = [int(x) for x in _as_list(a.get("at_frames"))] or [media.frame_at(info, float(x)) for x in _as_list(a.get("at_seconds"))]
         pts = sorted(set(pts))
         if not pts:
             return err("Give at least one split point in at_frames or at_seconds.")
@@ -1140,7 +1179,7 @@ async def t_trim_video(ctx, a):
        "filename": {"type": "string"}}, ["paths"])
 async def t_join_videos(ctx, a):
     try:
-        refs = [r for r in a.get("paths") or [] if r]
+        refs = [r for r in _as_list(a.get("paths")) if r]
         if len(refs) < 2:
             return err("Give at least two videos to join.")
         if len(refs) > 40:
@@ -1236,16 +1275,17 @@ async def t_trim_audio(ctx, a):
 async def t_split_audio(ctx, a):
     try:
         p, info = await _open_audio(ctx, a["path"])
-        pts = sorted({float(x) for x in a.get("at_seconds") or []})
+        pts = sorted({float(x) for x in _as_list(a.get("at_seconds"))})
         if not pts:
             return err("Give at least one split point in at_seconds.")
         if pts[0] <= 0 or pts[-1] >= info["duration"]:
             return err(f"Split points must be inside the audio, which is {_adesc(info)}.")
         bounds = [0.0] + pts + [info["duration"]]
-        base, out = Path(a.get("filename") or p.stem), []
+        named, out = str(a.get("filename") or p.name), []
+        base, ext = _stem(named), Path(named).suffix if a.get("filename") and Path(named).suffix.lower() in media.AUDIO_CODECS else ""
         for i in range(len(bounds) - 1):
             await ctx.progress({"stage": "running", "title": f"Writing part {i + 1} of {len(bounds) - 1}"})
-            dest = _audio_dest(p, f"{base.stem}_part{i + 1}{base.suffix if base.suffix.lower() in media.AUDIO_CODECS else ''}", "")
+            dest = _audio_dest(p, f"{base}_part{i + 1}{ext}", "")
             await media.cut_audio(p, dest, bounds[i], bounds[i + 1])
             out.append(dest)
         return await _edited(out, f"Split {p.name} ({_adesc(info)}) into {len(out)} parts at {', '.join(f'{x:g}s' for x in pts)}:")
@@ -1260,7 +1300,7 @@ async def t_split_audio(ctx, a):
        "gap_seconds": {"type": "number", "description": "Silence inserted between clips (default 0)."}, "filename": _ANAME}, ["paths"])
 async def t_join_audio(ctx, a):
     try:
-        refs = [r for r in a.get("paths") or [] if r]
+        refs = [r for r in _as_list(a.get("paths")) if r]
         if len(refs) < 2:
             return err("Give at least two audio files to join.")
         if len(refs) > 60:
@@ -1284,14 +1324,14 @@ async def t_join_audio(ctx, a):
        "length": {"type": "string", "enum": ["longest", "first"]}, "filename": _ANAME}, ["paths"])
 async def t_mix_audio(ctx, a):
     try:
-        refs = [r for r in a.get("paths") or [] if r]
+        refs = [r for r in _as_list(a.get("paths")) if r]
         if len(refs) < 2:
             return err("Give at least two audio files to mix.")
         if len(refs) > 16:
             return err("Too many tracks at once (max 16).")
         opened = [await _open_audio(ctx, r) for r in refs]
         srcs, infos = [o[0] for o in opened], [o[1] for o in opened]
-        fill = lambda key: ([float(x) for x in a.get(key) or []] + [0.0] * len(srcs))[:len(srcs)]
+        fill = lambda key: ([float(x) for x in _as_list(a.get(key))] + [0.0] * len(srcs))[:len(srcs)]
         vols, offs = [max(-60.0, min(v, 30.0)) for v in fill("volumes_db")], [max(0.0, o) for o in fill("start_seconds")]
         ends = [o + i["duration"] for o, i in zip(offs, infos)]
         length = ends[0] if a.get("length") == "first" else max(ends)
@@ -1334,7 +1374,7 @@ async def t_adjust_audio(ctx, a):
 async def t_convert_audio(ctx, a):
     try:
         p, info = await _open_audio(ctx, a["path"])
-        dest = _audio_dest(p, Path(str(a.get("filename") or p.stem)).stem, p.stem, a.get("format"))
+        dest = _audio_dest(p, _stem(str(a.get("filename") or p.name)), p.stem, a.get("format"))
         await media.audio_graph([p], dest, "[0:a]anull[a]")
         return await _edited([dest], f"Saved the audio of {p.name} ({_adesc(info)}) as {dest.suffix[1:]}:")
     except Exception as e:
@@ -1343,7 +1383,7 @@ async def t_convert_audio(ctx, a):
 
 @tool("set_video_audio",
       "Put a soundtrack on a video, or remove its sound. Give audio to replace the video's sound with it (or, with mix true, to add it on top of the existing sound); "
-      "omit audio to make the video silent. The picture is not re-encoded. Audio longer than the video is cut off; shorter audio is followed by silence.",
+      "omit audio to make the video silent. The picture is not re-encoded (unless its format cannot go into the new file, e.g. WebM or GIF to MP4). Audio longer than the video is cut off; shorter audio is followed by silence.",
       {"path": _SRC, "audio": {"type": "string", "description": "Audio file (or a video whose sound to use). Omit to remove the sound."},
        "mix": {"type": "boolean", "description": "Keep the video's existing sound and add the new audio on top (default false = replace)."},
        "volume_db": {"type": "number", "description": "Volume change for the new audio in decibels (default 0)."}, "filename": {"type": "string"}}, ["path"])
@@ -1372,22 +1412,29 @@ async def t_fetch_url(ctx, a):
     try:
         async with public_session(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=60)) as s:
             async with public_get(s, a["url"]) as r:
-                ctype = r.headers.get("Content-Type", "")
+                ctype = r.headers.get("Content-Type", "").lower()
                 if r.status >= 400:
                     return err(f"HTTP {r.status}")
-                if any(x in ctype for x in ("image/", "video/", "audio/", "octet-stream", "zip")):
-                    return ToolResult(f"Binary content ({ctype}). Use view_image/view_video with this URL, or download_url to save it.")
+                binary = f"Binary content ({ctype}). Use view_image/view_video with this URL, or download_url to save it."
+                if any(x in ctype for x in ("image/", "video/", "audio/", "font/", "model/", "octet-stream", "zip", "application/pdf")):
+                    return ToolResult(binary)
                 raw = bytearray()
                 async for chunk in r.content.iter_chunked(1 << 16):   # read() alone returns only what has arrived so far
                     raw += chunk
                     if len(raw) >= 6_000_000:
                         break
+                if b"\x00" in raw[:4096] and not raw.startswith((b"\xff\xfe", b"\xfe\xff")):   # mislabelled binary (UTF-16 text has a BOM)
+                    return ToolResult(binary)
+                charset = r.charset
+                if not charset:   # no charset in the header: HTML names its own in a <meta> tag
+                    m = re.search(rb"""<meta[^>]+charset\s*=\s*["']?\s*([\w.:-]+)""", bytes(raw[:4096]), re.I)
+                    charset = m.group(1).decode("ascii", "replace") if m else "utf-8"
                 try:
-                    text = raw.decode(r.charset or "utf-8", "replace")
+                    text = raw.decode(charset, "replace")
                 except LookupError:   # unknown charset name
                     text = raw.decode("utf-8", "replace")
     except Exception as e:
-        return err(f"Fetch failed: {e}")
+        return err(f"Fetch failed: {_why(e)}")
     if "html" in ctype:
         text = html_to_text(text)
     off, lim = max(0, int(a.get("offset") or 0)), max(1, min(int(a.get("max_chars") or MAX_TEXT), 4 * MAX_TEXT))
@@ -1405,12 +1452,44 @@ async def t_download_url(ctx, a):
     try:
         data, ctype = await _download(a["url"])
     except Exception as e:
-        return err(str(e))
+        return err(_why(e))
     name = a.get("filename") or Path(urllib.parse.urlparse(a["url"]).path).name or "download"
     if not Path(name).suffix:
-        name += ".png" if "png" in ctype else ".jpg" if "image" in ctype else ".mp4" if "video" in ctype else ""
+        name += _guess_ext(data, ctype)
     att = await asyncio.to_thread(store.add_attachment, ctx.conv_id, name, data, ctype)
-    return ToolResult(f"Saved. Use input filename '{att['comfy_name'] or att['name']}' in LoadImage/LoadVideo nodes ({len(data)} bytes).")
+    comfy_name = att["comfy_name"]
+    if not comfy_name:   # attachments are copied to input/ only for media; this tool promises the file is there for any loader node
+        comfy_name = f"dummies_{att['id']}_{att['name']}"
+        try:
+            await asyncio.to_thread(shutil.copyfile, att["path"], ops.comfy_dirs()["input"] / comfy_name)
+        except OSError as e:
+            return err(f"Downloaded, but could not copy it into the input folder: {e}")
+    return ToolResult(f"Saved. Use input filename '{comfy_name}' in LoadImage/LoadVideo nodes ({len(data)} bytes).")
+
+
+_MAGIC = [(b"\x89PNG\r\n\x1a\n", ".png"), (b"\xff\xd8\xff", ".jpg"), (b"GIF8", ".gif"), (b"BM", ".bmp"), (b"ID3", ".mp3"), (b"fLaC", ".flac"),
+          (b"OggS", ".ogg"), (b"\x1aE\xdf\xa3", ".webm"), (b"glTF", ".glb")]
+_CTYPE_EXT = {"image/png": ".png", "image/jpeg": ".jpg", "image/webp": ".webp", "image/gif": ".gif", "image/bmp": ".bmp",
+              "video/mp4": ".mp4", "video/webm": ".webm", "video/quicktime": ".mov", "video/x-matroska": ".mkv",
+              "audio/mpeg": ".mp3", "audio/mp3": ".mp3", "audio/wav": ".wav", "audio/x-wav": ".wav", "audio/wave": ".wav", "audio/flac": ".flac",
+              "audio/x-flac": ".flac", "audio/ogg": ".ogg", "audio/opus": ".opus", "audio/mp4": ".m4a", "audio/x-m4a": ".m4a", "audio/aac": ".m4a",
+              "model/gltf-binary": ".glb"}
+
+
+def _guess_ext(data: bytes, ctype: str) -> str:
+    """A file extension for a download whose URL has none: from its Content-Type, else from its first bytes."""
+    ct = ctype.split(";")[0].strip().lower()
+    if ct in _CTYPE_EXT:
+        return _CTYPE_EXT[ct]
+    head = bytes(data[:16])
+    if head[:4] == b"RIFF":
+        return {b"WEBP": ".webp", b"WAVE": ".wav", b"AVI ": ".avi"}.get(head[8:12], "")
+    if head[4:8] == b"ftyp":
+        return ".m4a" if head[8:11] == b"M4A" else ".mov" if head[8:10] == b"qt" else ".mp4"
+    for magic, ext in _MAGIC:
+        if head.startswith(magic):
+            return ext
+    return ".jpg" if ct.startswith("image/") else ".mp4" if ct.startswith("video/") else ".mp3" if ct.startswith("audio/") else ""
 
 
 def _hf_headers() -> dict[str, str]:
@@ -1436,7 +1515,7 @@ async def t_hf_search(ctx, a):
                     return err(f"Hugging Face HTTP {r.status}")
                 data = await r.json()
     except Exception as e:
-        return err(f"Hugging Face search failed: {e}")
+        return err(f"Hugging Face search failed: {_why(e)}")
     if not data:
         return ToolResult("No results.")
     lines = [f"{d.get('id')} | downloads {d.get('downloads', 0)} | likes {d.get('likes', 0)} | "
@@ -1457,7 +1536,7 @@ async def t_hf_files(ctx, a):
                     return err(f"Hugging Face HTTP {r.status} (private/gated repos need a token in Settings > Security)")
                 data = await r.json()
     except Exception as e:
-        return err(f"Failed: {e}")
+        return err(f"Failed: {_why(e)}")
     files = [d for d in data if d.get("type") == "file"]
     return ToolResult("\n".join(f"{d['path']} ({d.get('size', 0) / 1e6:.1f} MB)" for d in files[:300]) or "No files.")
 
@@ -1474,17 +1553,17 @@ async def t_hf_download(ctx, a):
     folder = a["folder"].strip().strip("/")
     if not re.fullmatch(r"[A-Za-z0-9_\-]+(/[A-Za-z0-9_\-]+)*", folder):
         return err("Invalid folder name.")
-    root = (ops.comfy_dirs()["root"] / "models").resolve()
-    dest_dir = (root / folder).resolve()
-    if root not in dest_dir.parents:
-        return err("Invalid folder.")
+    # the pattern above allows no '.' or '..', so this stays inside models/ by construction; it is not resolved because
+    # model folders are often links to another drive
+    dest_dir = ops.comfy_dirs()["root"] / "models" / folder
     name = Path(a.get("save_as") or a["filename"]).name
+    if name in ("", ".", ".."):
+        return err("Invalid file name.")
     dest = dest_dir / name
     if dest.exists():
         return ToolResult(f"Already installed: {folder}/{name}")
     rev = a.get("revision") or "main"
     url = f"https://huggingface.co/{a['repo_id']}/resolve/{rev}/{urllib.parse.quote(a['filename'])}"
-    dest_dir.mkdir(parents=True, exist_ok=True)
     tmp = dest.with_suffix(dest.suffix + ".part")
     try:
         async with aiohttp.ClientSession(headers=_hf_headers(), timeout=aiohttp.ClientTimeout(total=None, sock_read=120)) as s:
@@ -1495,6 +1574,7 @@ async def t_hf_download(ctx, a):
                     return err(f"HTTP {r.status} for {url}")
                 total = int(r.headers.get("Content-Length") or 0)
                 done = last = 0
+                dest_dir.mkdir(parents=True, exist_ok=True)   # only now: a wrong repo or file name must not leave an empty folder
                 with open(tmp, "wb") as f:
                     async for chunk in r.content.iter_chunked(1 << 20):
                         f.write(chunk)
@@ -1504,10 +1584,11 @@ async def t_hf_download(ctx, a):
                             await ctx.progress({"stage": "running", "title": f"downloading {name}", "value": done // (1 << 20), "max": max(total // (1 << 20), 1)})
         tmp.replace(dest)
     except Exception as e:
-        return err(f"Download failed: {e}")
+        return err(f"Download failed: {_why(e)}")
     finally:
         tmp.unlink(missing_ok=True)   # also on Stop; after a successful rename there is nothing left to remove
-    return ToolResult(f"Saved {folder}/{name} ({dest.stat().st_size / 1e6:.1f} MB). Use '{name}' in the matching loader node (refresh node definitions if it is not listed).")
+    loader_name = "/".join(folder.split("/")[1:] + [name])   # loaders list files relative to the model type's folder
+    return ToolResult(f"Saved {folder}/{name} ({dest.stat().st_size / 1e6:.1f} MB). Use '{loader_name}' in the matching loader node (refresh node definitions if it is not listed).")
 
 
 @tool("add_memory",
@@ -1568,7 +1649,7 @@ async def t_search_conversations(ctx, a):
             return err(f"No conversation with id '{a['conversation_id']}'. Use list_conversations.")
     clamp = lambda v, d: max(0, min(2000, int(v if v is not None else d)))
     before, after = clamp(a.get("chars_before"), 200), clamp(a.get("chars_after"), 200)
-    hits = await asyncio.to_thread(history.search, q, cid, before, after, min(30, max(1, int(a.get("max_results") or 10))))
+    hits = await asyncio.to_thread(history.search, q, cid, before, after, min(30, max(1, int(a.get("max_results") or 10))), ctx.conv_id)
     if not hits:
         return ToolResult("No matches." + ("" if cid else " (All conversations were searched.)"))
     out = []
@@ -1595,6 +1676,8 @@ async def t_get_messages(ctx, a):
         return ToolResult("That conversation has no messages.")
     start = max(1, int(a.get("message_num_start") or 1))
     end = int(a.get("message_num_end") or start + 9)
+    if end < start:
+        return err(f"message_num_end ({end}) is before message_num_start ({start}). Message numbers run from 1 to {total}.")
     end = min(total, end, start + 39)
     if start > total:
         return err(f"Start {start} is past the end: that conversation has {total} messages.")
@@ -1613,10 +1696,12 @@ async def t_list_memories(ctx, a):
     items = memories.list_memories()
     lim = a.get("limit", -1)
     lim = -1 if lim is None else int(lim)
-    if lim >= 0:
-        items = items[-lim:] if lim else []
     if not items:
         return ToolResult("No memories.")
+    if lim == 0:
+        return ToolResult(f"{len(items)} memories are saved; limit=0 lists none of them. Use limit=-1 for all.")
+    if lim > 0:
+        items = items[-lim:]
     return ToolResult("\n".join(memories.line(m) for m in items))
 
 
@@ -1649,6 +1734,8 @@ async def t_search_memories(ctx, a):
       {"id": {"type": "string"}, "text": {"type": "string"}}, ["id", "text"])
 async def t_edit_memory(ctx, a):
     from . import memories
+    if not (a.get("text") or "").strip():
+        return err("text is empty. Use remove_memory to delete a memory.")
     try:
         ok = memories.edit(a["id"], a["text"])
     except ValueError as e:
@@ -1710,7 +1797,7 @@ async def t_web_reverse_image_search(ctx, a):
     except websearch.SearchError as e:
         return err(str(e))
     except Exception as e:
-        return err(f"Reverse image search failed: {e}")
+        return err(f"Reverse image search failed: {_why(e)}")
     if not matches:
         return ToolResult("No matches found.")
     lines = [f"{i}. {m['domain']} - {m['page']}\n   image: {m['image']}" + (f"\n   crawled: {m['crawled']}" if m.get("crawled") else "")
@@ -1726,9 +1813,11 @@ async def t_web_search(ctx, a):
     try:
         async with aiohttp.ClientSession(headers={"User-Agent": UA}, timeout=aiohttp.ClientTimeout(total=30)) as s:
             async with s.post("https://html.duckduckgo.com/html/", data={"q": a["query"]}) as r:
+                if r.status != 200:   # 202 is DuckDuckGo's bot challenge page
+                    return err(f"Search failed: DuckDuckGo answered HTTP {r.status}" + (" (it is rate-limiting this server; try again shortly)." if r.status in (202, 403, 429) else "."))
                 html = await r.text()
     except Exception as e:
-        return err(f"Search failed: {e}")
+        return err(f"Search failed: {_why(e)}")
     import html as _h
 
     results = []

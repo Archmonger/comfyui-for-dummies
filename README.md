@@ -57,6 +57,8 @@ These switches are **read-only in the web page by default**, so nobody who can r
 
 ## Testing
 
+`python tests/<name>_test.py` runs one offline suite (no ComfyUI or model needed). `tests/latent_bugs_test.py` runs every script in `tests/regressions/`, one per fixed bug; its browser scripts need Playwright: `uv run --with aiohttp --with beautifulsoup4 --with pillow --with playwright python tests/latent_bugs_test.py`.
+
 Set `E2E_LLM_BASE_URL` to an OpenAI-compatible endpoint if none is configured yet, then:
 
 `python tests/e2e.py <comfy_base_url> "<prompt>" [attachments...]` drives a live conversation and prints the tool trace.

@@ -170,10 +170,12 @@ def public_settings(s: dict[str, Any] | None = None) -> dict[str, Any]:
     return out
 
 
-def get_endpoint(endpoint_id: str | None = None) -> dict[str, Any] | None:
+def get_endpoint(endpoint_id: str | None = None, *, fallback: bool | None = None) -> dict[str, Any] | None:
     s = load_settings()
+    if fallback is None:
+        fallback = not endpoint_id
     eid = endpoint_id or s.get("active_endpoint")
     for e in s["endpoints"]:
         if e["id"] == eid:
             return e
-    return s["endpoints"][0] if s["endpoints"] else None
+    return (s["endpoints"][0] if s["endpoints"] else None) if fallback else None

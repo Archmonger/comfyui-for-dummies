@@ -236,7 +236,11 @@ def register(routes: web.RouteTableDef) -> None:
     def _endpoint(body, cid=None):
         # Model choice is per chat: explicit request value, else the one this chat last used, else the default.
         conv = store.get_conversation(cid) if cid else None
-        ep = config.get_endpoint(body.get("endpoint_id") or (conv or {}).get("endpoint_id"))
+        ep = (
+            (config.get_endpoint(body["endpoint_id"]) if body.get("endpoint_id") else None)
+            or (config.get_endpoint(conv["endpoint_id"]) if conv and conv.get("endpoint_id") else None)
+            or config.get_endpoint()
+        )
         if not ep or not ep["base_url"] or not ep["model"]:
             raise web.HTTPBadRequest(text=json.dumps({"error": "No model endpoint configured. Open Settings to add one."}),
                                      content_type="application/json")
@@ -268,7 +272,14 @@ def register(routes: web.RouteTableDef) -> None:
             if not str(ef).isdigit() or not any(m["id"] == int(ef) and m["role"] == "user" for m in msgs):
                 return _json({"error": "message to edit not found"}, 404)
             store.delete_messages_from(cid, int(ef))
-            if any(m["id"] >= int(ef) and m["role"] in ("memory_update", "tools_update") for m in msgs):
+            if any(
+                m["id"] >= int(ef)
+                and (
+                    m["role"] in ("memory_update", "tools_update")
+                    or (m["role"] == "tool" and m.get("name") in ("add_memory", "edit_memory", "remove_memory"))
+                )
+                for m in msgs
+            ):
                 # The removed notes told the model about memory/tool changes its frozen system prompt predates: rebuild the prompt.
                 store.clear_sys(cid)
         store.set_endpoint(cid, ep["id"])
@@ -299,21 +310,25 @@ def register(routes: web.RouteTableDef) -> None:
             return resp
         try:
             while True:
+                timed_out = False
                 async with rs.cond:
-                    while i >= len(rs.events) and not rs.finished:
+                    if i >= len(rs.events) and not rs.finished:
                         try:
                             await asyncio.wait_for(rs.cond.wait(), 15)
                         except asyncio.TimeoutError:
-                            await resp.write(b": keepalive\n\n")
+                            timed_out = True
                     batch = rs.events[i:]
-                for ev in batch:
-                    if ev["type"] == "user_message":
-                        ev = {**ev, "message": _public_msg(ev["message"])}
-                    await resp.write(b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n")
-                i += len(batch)
+                if batch:
+                    for ev in batch:
+                        if ev["type"] == "user_message":
+                            ev = {**ev, "message": _public_msg(ev["message"])}
+                        await resp.write(b"data: " + json.dumps(ev, ensure_ascii=False).encode() + b"\n\n")
+                    i += len(batch)
+                elif timed_out and not rs.finished:
+                    await resp.write(b": keepalive\n\n")
                 if rs.finished and i >= len(rs.events):
                     break
-        except (ConnectionResetError, asyncio.CancelledError):
+        except (ConnectionResetError, asyncio.CancelledError, OSError):
             pass
         return resp
 
@@ -345,10 +360,19 @@ def register(routes: web.RouteTableDef) -> None:
         root = tools.ops.comfy_dirs()["output"]
         found = []
 
+        def utf8_ok(s: str) -> bool:
+            try:
+                s.encode("utf-8")
+                return True
+            except UnicodeEncodeError:
+                return False
+
         def scan():
             for dp, dns, fns in os.walk(root):
-                dns[:] = [d for d in dns if not d.startswith(".")]
+                dns[:] = [d for d in dns if not d.startswith(".") and utf8_ok(d)]
                 for fn in fns:
+                    if not utf8_ok(fn):
+                        continue
                     ext = os.path.splitext(fn)[1].lower()
                     if fn.startswith(".") or ext == ".json" and kind != "other":
                         continue

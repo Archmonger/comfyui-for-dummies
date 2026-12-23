@@ -19,7 +19,16 @@ def main(argv: list[str] | None = None) -> int:
         print(f"error: {root} is not a directory")
         return 1
     dest = root / NAME
-    if dest.exists():
+    dest_res = dest.resolve()
+    if dest_res == HERE:
+        print(f"Already installed at {dest_res}.")
+        return 0
+    if dest_res in HERE.parents or HERE in dest_res.parents:
+        print(f"error: destination {dest_res} overlaps with source {HERE}")
+        return 1
+    if dest.is_symlink():
+        dest.unlink()
+    elif dest.exists():
         shutil.rmtree(dest)
     shutil.copytree(HERE, dest, ignore=shutil.ignore_patterns("__pycache__", "*.pyc", "cli.py"))
     print(f"Installed to {dest}. Install its dependencies into ComfyUI's Python (aiohttp, beautifulsoup4, Pillow) if missing, then restart ComfyUI.")

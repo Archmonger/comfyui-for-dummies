@@ -301,8 +301,16 @@ def _fork_into(db: sqlite3.Connection, cid: str, new_id: str, rows: list[sqlite3
                          (new["id"], r["role"], json.dumps(body, ensure_ascii=False), r["created"]))
         idmap[r["id"]] = int(cur.lastrowid)
     # Keep the frozen system prompt (and what the model was already told about memories/tools) when it still applies.
+    # If memory/tool updates happened after the fork point, conv_mem/conv_tools reflect those dropped updates, so drop the frozen snapshot.
+    upto_id = rows[-1]["id"] if rows else 0
+    dropped = db.execute("SELECT role, body FROM messages WHERE conv_id=? AND id>?", (cid, upto_id)).fetchall()
+    dropped_updates = any(
+        r["role"] in ("memory_update", "tools_update")
+        or (r["role"] == "tool" and json.loads(r["body"]).get("name") in ("add_memory", "edit_memory", "remove_memory"))
+        for r in dropped
+    )
     sysrow = db.execute("SELECT summary_id, system FROM conv_sys WHERE conv_id=?", (cid,)).fetchone()
-    if sysrow and (sysrow["summary_id"] == 0 or sysrow["summary_id"] in idmap):
+    if not dropped_updates and sysrow and (sysrow["summary_id"] == 0 or sysrow["summary_id"] in idmap):
         db.execute("INSERT INTO conv_sys(conv_id,summary_id,system) VALUES(?,?,?)", (new["id"], idmap.get(sysrow["summary_id"], 0), sysrow["system"]))
         for table in ("conv_mem", "conv_tools"):
             snap = db.execute(f"SELECT snap FROM {table} WHERE conv_id=?", (cid,)).fetchone()
@@ -334,10 +342,22 @@ def delete_messages_from(cid: str, message_id: int) -> None:
 
 
 # ---------------------------------------------------------------- attachments
-def safe_name(name: str) -> str:
-    name = Path(name).name or "file"
+def _trim_utf8(s: str, max_bytes: int) -> str:
+    b = s.encode("utf-8")
+    if len(b) <= max_bytes:
+        return s
+    return b[:max_bytes].decode("utf-8", errors="ignore")
+
+
+def safe_name(name: str, max_bytes: int = 120) -> str:
+    name = Path(name.replace("\\", "/")).name or "file"
     name = re.sub(r"[^\w.\- ()]+", "_", name).strip(" .") or "file"
-    return name[:120]
+    p = Path(name)
+    ext = p.suffix if p.stem and len(p.suffix.encode("utf-8")) <= 32 else ""
+    stem = name[:-len(ext)] if ext else name
+    budget = max(1, max_bytes - len(ext.encode("utf-8")))
+    stem = _trim_utf8(stem, budget).rstrip(" .") or "file"
+    return stem + ext
 
 
 def comfy_input_dir() -> Path:

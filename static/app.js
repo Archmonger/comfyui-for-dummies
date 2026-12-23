@@ -183,8 +183,19 @@ function handleEvent(ev) {
     }
     case "status": { $("#status-note")?.remove(); if (ev.text) { const n = el("div", "compact-note", esc(ev.text)); n.id = "status-note"; messagesEl.appendChild(n); scrollDown(true); } break; }
     case "compaction": addCompaction(ev.text); break;
-    case "done": $("#status-note")?.remove(); state.cur = null; markFinals(); refreshQueue(); break;
+    case "done": $("#status-note")?.remove(); settleRun(); state.cur = null; markFinals(); refreshQueue(); break;
   }
+}
+// An error noticed by this page (a failed upload, a refused edit...). Unlike the server's "error" event it is not part of the
+// reply being streamed, so what follows keeps going into the same message.
+function clientError(message) { const cur = state.cur; handleEvent({ type: "error", message }); state.cur = cur; }
+// The run is over: nothing is in progress any more, whatever its last event was (Stop ends a reply without an "end" event).
+function settleRun() {
+  if (state.cur) state.cur.streaming = false;
+  messagesEl.querySelectorAll(".bubble.cursor").forEach((b) => b.classList.remove("cursor"));
+  messagesEl.querySelectorAll("details.tool:not(.ok):not(.err)").forEach((d) => {
+    d.classList.add("err"); $(".st", d).textContent = "stopped"; $(".progress-label", d)?.remove(); $(".progressbar", d)?.remove();
+  });
 }
 const brief = (a) => { const v = a?.query ?? a?.name ?? a?.workflow ?? a?.path ?? a?.url ?? a?.class_type ?? a?.folder ?? ""; return typeof v === "string" ? v.slice(0, 70) : ""; };
 
@@ -216,15 +227,18 @@ async function copyText(t) {
 }
 function editMessage(w) {
   const m = w._msg; if (!m) return;
+  if (!state.editFrom) { saveDraft(); state.editStash = { text: $("#input").value, pending: state.pending }; }   // the unsent draft comes back afterwards
   state.editFrom = m.id; state.pending = (m.attachments || []).map((a) => ({ id: a.id, name: a.name, kind: a.kind, preview: a.kind === "image" ? a.url : null }));
   renderPending(); const i = $("#input"); i.value = m.text || ""; autosize(); i.focus(); i.setSelectionRange(i.value.length, i.value.length);
   document.body.classList.add("editing");
 }
-// Leave edit mode (Escape, or switching to another chat or view) and drop what was loaded into the composer for it.
+// Leave edit mode (Escape, or switching to another chat or view): what was loaded into the composer for it goes, and the
+// draft that was there before comes back.
 function cancelEdit() {
   if (!state.editFrom) return;
   state.editFrom = 0; document.body.classList.remove("editing");
-  $("#input").value = ""; state.pending = []; renderPending(); autosize();
+  const s = state.editStash || { text: "", pending: [] }; state.editStash = null;
+  $("#input").value = s.text; state.pending = s.pending; renderPending(); autosize();
 }
 // Clone the chat up to this message into a new chat (an assistant reply keeps its whole turn) and open it.
 async function forkFrom(w, kind) {
@@ -235,8 +249,8 @@ async function forkFrom(w, kind) {
     const c = await api(`/conversations/${state.cid}/fork`, { method: "POST", body: { message_id: +u.dataset.mid, whole_turn: kind !== "user" } });
     await openConv(c.id);
     // A fork that ends on your own message has no reply yet: load it into the composer so it can be sent (or changed first).
-    if (kind === "user") { const last = [...messagesEl.querySelectorAll(".msg.user")].pop(); if (last) editMessage(last); }
-  } catch (e) { handleEvent({ type: "error", message: e.message }); }
+    if (kind === "user" && state.cid === c.id) { const last = [...messagesEl.querySelectorAll(".msg.user")].pop(); if (last) editMessage(last); }
+  } catch (e) { clientError(e.message); }
 }
 function actionList(w, kind, getText) {
   const acts = [{ k: "copy", label: "Copy", run: (btn) => { copyText(getText()); if (btn) { btn.innerHTML = ICON.check; setTimeout(() => (btn.innerHTML = ICON.copy), 1200); } } }];
@@ -375,13 +389,14 @@ function addReview(m) {
 }
 
 // Background reviews run while the chat is idle: refresh the open chat when a review appears or changes.
+const reviewSigOf = (msgs) => (msgs || []).filter((m) => m.role === "review").map((m) => m.id + m.status + (m.steps || []).length).join("|");
 setInterval(async () => {
   if (!state.cid || state.running || document.hidden) return;
   try {
     const cid = state.cid, c = await api(`/conversations/${cid}`);
     if (c.running || cid !== state.cid || state.running) return;   // the user moved on while this was loading
-    const sig = (c.messages || []).filter((m) => m.role === "review").map((m) => m.id + m.status + (m.steps || []).length).join("|");
-    if (state.reviewSig === undefined || state.reviewSig === sig) { state.reviewSig = sig; return; }
+    const sig = reviewSigOf(c.messages);
+    if (state.reviewSig === sig) return;   // compared with what is on screen (set when the chat was drawn), not with the first poll
     state.reviewSig = sig;
     for (const m of c.messages) if (m.role === "review") addReview(m);
   } catch (e) {}
@@ -488,36 +503,43 @@ async function refreshList() {
 
 // ---- unsent input drafts, one per conversation ("new" = the not-yet-created chat); kept in localStorage so refreshes keep them
 const draftKey = (cid) => "fd.draft." + (cid || "new");
+const draftFiles = new Map();   // files attached to each chat's unsent draft (until the page is reloaded)
 let draftTimer = 0;
 function saveDraft() {
   clearTimeout(draftTimer); draftTimer = 0;
   if (state.view !== "chat" || state.editFrom) return;
   const v = $("#input").value, k = draftKey(state.cid);
   try { v.trim() ? localStorage.setItem(k, v) : localStorage.removeItem(k); } catch {}
+  state.pending.length ? draftFiles.set(k, state.pending) : draftFiles.delete(k);
 }
 function loadDraft(cid) {
   let v = ""; try { v = localStorage.getItem(draftKey(cid)) || ""; } catch {}
-  $("#input").value = v; autosize(); syncQueueBtn();
+  $("#input").value = v; state.pending = draftFiles.get(draftKey(cid)) || []; renderPending(); autosize(); syncQueueBtn();
 }
 $("#input").addEventListener("input", () => { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 400); });
 window.addEventListener("pagehide", saveDraft);
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveDraft(); });
 
 function newChat() {
-  saveDraft(); cancelEdit();
+  cancelEdit(); saveDraft();
   showView("chat");
-  state.cid = null; state.streamToken++; state.cur = null; state.queue = []; setRunning(false);
+  state.cid = null; state.reviewSig = ""; state.streamToken++; state.cur = null; state.queue = []; setRunning(false);
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null); applyDefaultModel();
   setTitle(""); history.replaceState(null, "", location.pathname);
   loadDraft(null); refreshList(); $("#input").focus();
 }
 
 async function openConv(id) {
-  saveDraft(); cancelEdit();
-  const tok = ++state.streamToken; showView("chat");
-  const c = await api(`/conversations/${id}`);
-  if (tok !== state.streamToken) return;   // another chat was opened meanwhile: that one wins
-  state.reviewSig = undefined; state.cid = id; loadDraft(id); setTitle(c.title); history.replaceState(null, "", `#${id}`);
+  // Nothing of the chat on screen is touched until the new one has arrived: if it cannot be loaded, the open chat (and a
+  // reply it is streaming) carries on.
+  const tok = (state.openToken = (state.openToken || 0) + 1), stream = state.streamToken;
+  let c;
+  try { c = await api(`/conversations/${id}`); }
+  catch (e) { if (tok === state.openToken) { clientError(`Could not open that chat: ${e.message}`); refreshList().catch(() => {}); } return; }
+  if (tok !== state.openToken || stream !== state.streamToken) return;   // another chat or view was opened meanwhile: that one wins
+  cancelEdit(); saveDraft();
+  state.streamToken++; showView("chat");
+  state.reviewSig = reviewSigOf(c.messages); state.cid = id; loadDraft(id); setTitle(c.title); history.replaceState(null, "", `#${id}`);
   setMetrics(null);
   const sel = $("#endpoint-select");   // each chat remembers its own model
   if (c.endpoint_id && sel.value !== c.endpoint_id && [...sel.options].some((o) => o.value === c.endpoint_id)) { sel.value = c.endpoint_id; sel._dd?.sync(); }
@@ -525,7 +547,7 @@ async function openConv(id) {
   pinBottom();
   state.queue = c.queue || [];
   setRunning(c.running);
-  if (c.running) streamRun(id, 0);
+  if (c.running) streamRun(id, 0); else settleRun();
   refreshList().then(() => { if (state.cid === id) markSeen(); });
 }
 
@@ -580,7 +602,7 @@ function renderQueue() {
         if (cid !== state.cid) return;
         state.queue = r.queue; renderQueue();
         if (r.started) { setRunning(true); streamRun(cid, 0); }
-      } catch (e) { handleEvent({ type: "error", message: e.message }); }
+      } catch (e) { clientError(e.message); }
     };
     $(".qrm", row).onclick = () => act("", { method: "DELETE" });
     const s = $(".qsteer", row); if (s) s.onclick = () => act("/steer", { method: "POST", body: { endpoint_id: $("#endpoint-select").value } });
@@ -716,18 +738,20 @@ async function send() {
     const cid = state.cid, atts = state.pending.map((p) => p.id), editFrom = state.editFrom || 0;
     const res = await api(`/conversations/${cid}/messages`, { method: "POST", body: { text, attachments: atts, endpoint_id: $("#endpoint-select").value, ...(editFrom ? { edit_from: editFrom } : {}) } });
     // Only now that the server has the message: clear the composer (a failed send keeps the text and attachments).
-    try { if (created) localStorage.removeItem(draftKey(null)); localStorage.removeItem(draftKey(cid)); } catch {}
+    if (!editFrom) {   // (an edit leaves the chat's unsent draft alone)
+      try { if (created) localStorage.removeItem(draftKey(null)); localStorage.removeItem(draftKey(cid)); } catch {}
+      if (created) draftFiles.delete(draftKey(null)); draftFiles.delete(draftKey(cid));
+    }
     if (cid !== state.cid) return;
     if (editFrom) {
-      state.editFrom = 0; document.body.classList.remove("editing");
       const from = messagesEl.querySelector(`.msg.user[data-mid="${editFrom}"]`);
       for (let n = from; n;) { const nx = n.nextElementSibling; n.remove(); n = nx; }
-    }
-    input.value = ""; autosize(); state.pending = []; renderPending();
+      cancelEdit();   // back to the draft that was in the composer before the edit
+    } else { input.value = ""; autosize(); state.pending = []; renderPending(); }
     if (isMobile()) setComposerOpen(false);
     if (res?.queued) { state.queue = res.queue; renderQueue(); syncQueueBtn(); return; }   // the assistant is busy: the message waits
     setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
-  } catch (e) { handleEvent({ type: "error", message: e.message }); }
+  } catch (e) { clientError(e.message); }
   finally { state.sending = false; }
 }
 
@@ -777,12 +801,13 @@ $("#filter-running").onchange = (e) => { ui.running = e.target.checked; refreshL
 async function addFiles(files) {
   for (const f of files) {
     const p = { name: f.name, uploading: true, preview: f.type.startsWith("image/") ? URL.createObjectURL(f) : null };
-    state.pending.push(p); renderPending();
+    const list = state.pending;   // the chat's own list: the user may switch chats while this uploads
+    list.push(p); renderPending();
     try {
       const fd = new FormData(); fd.append("file", f, f.name);
       const [r] = await api("/uploads", { method: "POST", body: fd });
       Object.assign(p, r, { uploading: false });
-    } catch (e) { state.pending = state.pending.filter((x) => x !== p); handleEvent({ type: "error", message: "Upload failed: " + e.message }); }
+    } catch (e) { if (list.includes(p)) list.splice(list.indexOf(p), 1); clientError("Upload failed: " + e.message); }
     renderPending();
   }
 }
@@ -791,7 +816,7 @@ function renderPending() {
   state.pending.forEach((p) => {
     const a = el("div", "att" + (p.uploading ? " uploading" : ""));
     a.innerHTML = (p.preview ? `<img src="${p.preview}">` : p.kind === "video" ? "🎞️" : "📄") + `<span class="name">${esc(p.name)}</span><button class="rm" title="Remove">✕</button>`;
-    $(".rm", a).onclick = () => { state.pending = state.pending.filter((x) => x !== p); renderPending(); };
+    $(".rm", a).onclick = () => { if (state.pending.includes(p)) state.pending.splice(state.pending.indexOf(p), 1); renderPending(); };
     box.appendChild(a);
   });
   syncQueueBtn();
@@ -852,10 +877,13 @@ let draft = null, epIndex = 0;
 const EFFORTS = ["", "none", "minimal", "low", "medium", "high", "xhigh", "max"];
 
 const applyWide = () => document.body.classList.toggle("wide-chat", !!state.settings?.wide_chat);
-async function loadSettings() {
+async function loadSettings(pick) {
   state.settings = await api("/settings"); applyWide();
-  const sel = $("#endpoint-select"); sel.innerHTML = "";
-  state.settings.endpoints.forEach((e) => sel.appendChild(new Option(e.name || e.model || "Unnamed", e.id, false, e.id === state.settings.active_endpoint)));
+  const sel = $("#endpoint-select");
+  let want = pick || sel.value;   // the open chat stays on the model it is using
+  if (!state.settings.endpoints.some((e) => e.id === want)) want = state.settings.active_endpoint;
+  sel.innerHTML = "";
+  state.settings.endpoints.forEach((e) => sel.appendChild(new Option(e.name || e.model || "Unnamed", e.id, false, e.id === want)));
   if (!state.settings.endpoints.length) sel.appendChild(new Option("No model configured", ""));
   enhanceSelect(sel);
 }
@@ -868,13 +896,14 @@ function applyDefaultModel() {
 $("#endpoint-select").onchange = async (e) => {
   state.settings.active_endpoint = e.target.value; setMetrics(state.lastUsage);
   if (state.cid) api(`/conversations/${state.cid}`, { method: "PATCH", body: { endpoint_id: e.target.value } }).catch(() => {});
-  await api("/settings", { method: "PUT", body: state.settings });   // also the model new chats start on (unless a default is set)
+  const saved = await api("/settings", { method: "PUT", body: { active_endpoint: e.target.value } });   // also the model new chats start on (unless a default is set)
+  if (saved) state.settings = saved;
 };
 
 function openSettings() {
   draft = JSON.parse(JSON.stringify(state.settings));
   if (!draft.endpoints.length) draft.endpoints.push(blankEndpoint());
-  epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === draft.active_endpoint));
+  epIndex = Math.max(0, draft.endpoints.findIndex((e) => e.id === ($("#endpoint-select").value || draft.active_endpoint)));
   $("#set-extra").value = draft.extra_instructions || ""; $("#set-compact").value = draft.compact_threshold ?? 80; $("#set-keep").value = draft.compact_keep ?? 15;
   $("#set-wide").checked = !!draft.wide_chat; $("#set-notify").checked = !!draft.notify_done; $("#set-auto-title").checked = draft.auto_title !== false; $("#set-auto-sugg").checked = draft.auto_suggestions !== false;
   $("#set-history").value = draft.history_context ?? 20; $("#set-sugg-count").value = draft.suggestion_count ?? 5;
@@ -937,7 +966,8 @@ function renderEndpoints() {
     const st = $("#settings-status"); st.textContent = "Fetching models…";
     try {
       const { models } = await api("/endpoint-models", { method: "POST", body: e });
-      e._models = models; st.textContent   // per endpoint: another endpoint's list must not leak into this one = `${models.length} models found.`;
+      e._models = models;   // per endpoint: another endpoint's list must not leak into this one
+      st.textContent = `${models.length} model${models.length === 1 ? "" : "s"} found.`;
       applyModelInfo(e, box);
     } catch (err) { st.textContent = "Could not list models: " + err.message; }
   };
@@ -954,8 +984,11 @@ $("#settings-save").onclick = async () => {
     draft.allow_hf_downloads = $("#set-hf-allow").checked; draft.allow_url_downloads = $("#set-url-allow").checked; draft.allow_delete_models = $("#set-del-model").checked;
     draft.allow_delete_workflows = $("#set-del-wf").checked; draft.allow_web_search = $("#set-web-allow").checked;
   }
-  draft.active_endpoint = draft.endpoints[epIndex]?.id; draft.endpoints.forEach((x) => delete x._models);
-  try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); state.limits = {}; $("#settings-dialog").close(); }
+  // Saving changes no chat's model; only a model added just now becomes the one in use.
+  const shown = draft.endpoints[epIndex], added = shown && !state.settings.endpoints.some((x) => x.id === shown.id);
+  if (added) draft.active_endpoint = shown.id;
+  draft.endpoints.forEach((x) => delete x._models);
+  try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(added ? shown.id : undefined); state.limits = {}; $("#settings-dialog").close(); }
   catch (e) { $("#settings-status").textContent = "Save failed: " + e.message; }
 };
 
@@ -987,12 +1020,13 @@ const galChanged = () => {
 $("#gal-q").addEventListener("input", galChanged); $("#gal-sort").addEventListener("change", galChanged); $("#gal-age").addEventListener("change", galChanged);
 enhanceSelect($("#gal-sort")); enhanceSelect($("#gal-age"));
 async function openGallery(kind, page = 1) {
-  saveDraft(); cancelEdit();
+  cancelEdit(); saveDraft();
   state.streamToken++; state.cid = null; setRunning(false); setTitle(GAL[kind]); history.replaceState(null, "", location.pathname);
   showView(kind); refreshList();
   $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>';
   const gf = galFilters();
-  $("#gal-q").value = gf.q; $("#gal-sort").value = gf.sort; $("#gal-age").value = gf.age;
+  if ($("#gal-q").value.trim() !== gf.q) $("#gal-q").value = gf.q;   // not while it is being typed in: a trailing space would vanish
+  $("#gal-sort").value = gf.sort; $("#gal-age").value = gf.age;
   const res = await api(`/gallery?kind=${kind}&page=${page}&sort=${gf.sort}&age_days=${gf.age}&q=${encodeURIComponent(gf.q)}`);
   if (state.view !== kind) return;
   const items = res.items; g.innerHTML = ""; g.scrollTop = 0;

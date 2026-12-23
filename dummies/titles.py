@@ -17,7 +17,11 @@ async def _complete(ep: dict[str, Any], system: str, user: str, max_tokens: int 
     async for ev in stream_completion(ep, msgs, [], max_tokens):
         if ev["type"] == "text":
             text += ev["delta"]
-    return re.sub(r"<think>.*?</think>", "", text, flags=re.S).strip()
+    text = re.sub(r"<think>.*?</think>", "", text, flags=re.S | re.I)
+    text = re.sub(r"<think>.*$", "", text, flags=re.S | re.I)
+    if "</think>" in text.lower():
+        text = re.split(r"</think>", text, flags=re.I)[-1]
+    return text.strip()
 
 
 def _user_texts(cid: str) -> list[str]:

@@ -73,6 +73,8 @@ async def _part_for(ref: dict[str, Any], ep: dict[str, Any]) -> list[dict[str, A
             return parts
         if kind == "video":
             native = ep.get("supports_video") and ep["api_format"] != "anthropic"
+            if not native and ep.get("supports_images") is False:
+                return [{"type": "text", "text": f"[video {Path(path).name} omitted: model has no vision]"}]
             key = (path, Path(path).stat().st_mtime, "native" if native else "frames")
             if key in _media_cache:
                 return _media_cache[key]["parts"]
@@ -133,7 +135,9 @@ async def maybe_compact(rs: RunState, ep: dict[str, Any], history: list[dict[str
     summary, live = _split_summary(history)
     if not ctx or len(live) < 3 or rs.compact_failed:
         return history
-    last_a = next((i for i in range(len(live) - 1, -1, -1) if live[i]["role"] == "assistant" and (live[i].get("usage") or {}).get("input")), None)
+    sid = summary["id"] if summary else 0
+    last_a = next((i for i in range(len(live) - 1, -1, -1)
+                   if live[i]["role"] == "assistant" and live[i]["id"] > sid and (live[i].get("usage") or {}).get("input")), None)
     if last_a is not None:
         u = live[last_a]["usage"]
         used = u["input"] + u.get("output", 0) + sum(_est_tokens(m) for m in live[last_a + 1:])
@@ -142,8 +146,8 @@ async def maybe_compact(rs: RunState, ep: dict[str, Any], history: list[dict[str
     if used < ctx * threshold:
         return history
     cut = len(live) - keep  # index of first retained message
-    while cut > 0 and live[cut]["role"] == "tool":
-        cut -= 1  # never separate a tool result from its call
+    while cut > 0 and live[cut]["role"] in ("tool", "memory_update", "tools_update"):
+        cut -= 1  # never separate a tool result or update note from its turn
     if cut < 2:
         return history  # too little older history to fold away
     upto = live[cut]["id"] - 1
@@ -242,7 +246,11 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any], conv_id: st
             out.append({"role": "tool", "id": m["tool_call_id"], "name": m.get("name", ""), "text": m.get("text", ""), "parts": parts})
     close_pending()
     # Drop empty assistant turns (can break strict APIs).
-    return [m for m in out if not (m["role"] == "assistant" and not m.get("text") and not m.get("tool_calls"))]
+    out = [m for m in out if not (m["role"] == "assistant" and not m.get("text") and not m.get("tool_calls"))]
+    if len(out) > 1 and out[1]["role"] != "user":
+        # Mid-loop compaction can leave the retained tail starting with an assistant turn; strict APIs require user first.
+        out.insert(1, {"role": "user", "parts": [{"type": "text", "text": "[Earlier conversation was summarized above. Continue from the recent steps below.]"}]})
+    return out
 
 
 class RunState:
@@ -378,7 +386,8 @@ async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoin
     mid = _add_user(conv_id, text, attachment_ids)
     conv = store.get_conversation(conv_id)
     if conv and conv["title"] == "New chat":
-        store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
+        first_att = next((a["name"] for aid in attachment_ids if (a := store.get_attachment(aid))), "")
+        store.rename_conversation(conv_id, (text.strip() or first_att or "New chat").replace("\n", " ")[:60])
         cfg = load_settings()
         if cfg.get("auto_title", True):
             spawn(titles.auto_title(conv_id, endpoint))
@@ -496,7 +505,12 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
                 rs.closing = True   # set without yielding after the empty check, so no message can slip into the queue unseen
                 return
             for i, c in enumerate(pending_calls):
-                await _exec_tool(rs, ep, c)
+                try:
+                    await _exec_tool(rs, ep, c)
+                except asyncio.CancelledError:
+                    for s in pending_calls[i + 1:]:   # calls that never started still need an answer, in history and on screen
+                        await _cancel_tool(rs, s)
+                    raise
                 if i + 1 < len(pending_calls) and store.queue_has_steer(cid):
                     # A steered message goes in as soon as the current step ends; every call still needs an answer first.
                     for s in pending_calls[i + 1:]:
@@ -508,7 +522,7 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
         if text or calls:
             store.add_message(cid, "assistant", {"text": text, "reasoning": reasoning, "tool_calls": calls})
         for c in calls:
-            store.add_message(cid, "tool", {"tool_call_id": c["id"], "name": c["name"], "text": "(cancelled by user)", "is_error": True})
+            await _cancel_tool(rs, c)
         store.add_message(cid, "error", {"text": "Stopped."})
         await rs.emit({"type": "error", "message": "Stopped."})
     except LoopHalt as e:
@@ -573,6 +587,13 @@ async def _skip_tool(rs: RunState, c: dict[str, Any]) -> None:
     await rs.emit({"type": "tool_result", "id": c["id"], "message_id": mid, "text": SKIPPED, "is_error": True, "display": [], "present": [], "seconds": 0})
 
 
+async def _cancel_tool(rs: RunState, c: dict[str, Any]) -> None:
+    """Answer a tool call that Stop interrupted (or kept from starting), in the stored chat and for the pages watching it."""
+    text = "(cancelled by user)"
+    mid = store.add_message(rs.conv_id, "tool", {"tool_call_id": c["id"], "name": c["name"], "text": text, "is_error": True})
+    await rs.emit({"type": "tool_result", "id": c["id"], "message_id": mid, "text": text, "is_error": True, "display": [], "present": [], "seconds": 0})
+
+
 async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> None:
     allowed = {s["name"] for s in tools.specs()}   # tools hidden by settings must not run even if the model remembers their names
     t = tools.REGISTRY.get(c["name"]) if c["name"] in allowed else None
@@ -590,7 +611,7 @@ async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> Non
         else:
             res = await t.handler(ctx, c["args"])
     except asyncio.CancelledError:
-        store.add_message(rs.conv_id, "tool", {"tool_call_id": c["id"], "name": c["name"], "text": "(cancelled by user)", "is_error": True})
+        await _cancel_tool(rs, c)
         raise
     except Exception as e:
         import traceback

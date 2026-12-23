@@ -13,6 +13,7 @@ Neutral messages:
 """
 from __future__ import annotations
 
+import asyncio
 import time
 
 import json
@@ -144,7 +145,9 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
     if _effort(ep):
         body["reasoning_effort"] = _effort(ep)
     url, headers = _request(ep, "chat/completions")
-    calls: dict[int, dict[str, Any]] = {}
+    calls: list[dict[str, Any]] = []
+    by_id: dict[str, dict[str, Any]] = {}
+    by_index: dict[int, dict[str, Any]] = {}
     usage_obj: dict[str, Any] = {}
     timings: dict[str, Any] = {}
     async with _session() as s:
@@ -168,16 +171,36 @@ async def _stream_chat(ep, messages, tools, max_tokens) -> AsyncIterator[dict[st
                     if d.get("content"):
                         yield {"type": "text", "delta": d["content"]}
                     for tc in d.get("tool_calls") or []:
-                        c = calls.setdefault(tc.get("index", 0), {"id": "", "name": "", "args": ""})
-                        if tc.get("id"):
-                            c["id"] = tc["id"]
+                        raw_idx = tc.get("index")
+                        idx = raw_idx if isinstance(raw_idx, int) and not isinstance(raw_idx, bool) else None
+                        tid = tc.get("id") or ""
+                        if tid and tid in by_id:
+                            c = by_id[tid]
+                        elif tid:
+                            if idx is not None and idx in by_index and not by_index[idx]["id"]:
+                                c = by_index[idx]
+                                c["id"] = tid
+                            else:
+                                c = {"id": tid, "name": "", "args": "", "index": idx if idx is not None else len(calls), "seq": len(calls)}
+                                calls.append(c)
+                            by_id[tid] = c
+                            if idx is not None:
+                                by_index[idx] = c
+                        elif idx is not None and idx in by_index:
+                            c = by_index[idx]
+                        elif idx is None and calls:
+                            c = calls[-1]
+                        else:
+                            c = {"id": "", "name": "", "args": "", "index": idx if idx is not None else len(calls), "seq": len(calls)}
+                            calls.append(c)
+                            if idx is not None:
+                                by_index[idx] = c
                         f = tc.get("function") or {}
                         if f.get("name"):
                             c["name"] += f["name"]
                         if f.get("arguments"):
                             c["args"] += f["arguments"]
-    for i in sorted(calls):
-        c = calls[i]
+    for i, c in enumerate(sorted(calls, key=lambda x: (x["index"], x["seq"]))):
         yield {"type": "tool_call", "id": c["id"] or f"call_{i}", "name": c["name"], "args": _loads(c["args"])}
     if usage_obj or timings:
         u = usage_obj
@@ -373,17 +396,26 @@ def minimal_thinking(ep: dict[str, Any]) -> dict[str, Any]:
     return {**ep, "reasoning_effort": "none" if ep.get("reasoning_effort") else "", "effort_optional": True}
 
 
+async def _wrap_stream(ep: dict[str, Any], messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int) -> AsyncIterator[dict[str, Any]]:
+    try:
+        async for ev in _stream(ep, messages, tools, max_tokens):
+            yield ev
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+        msg = str(e) or type(e).__name__
+        raise LLMError(f"Could not reach the model endpoint: {type(e).__name__}: {msg}") from e
+
+
 async def stream_completion(ep: dict[str, Any], messages: list[dict[str, Any]], tools: list[dict[str, Any]], max_tokens: int) -> AsyncIterator[dict[str, Any]]:
     started = False
     try:
-        async for ev in _stream(ep, messages, tools, max_tokens):
+        async for ev in _wrap_stream(ep, messages, tools, max_tokens):
             started = True
             yield ev
         return
     except LLMError as e:
         if started or not (ep.get("effort_optional") and _effort(ep) and "HTTP 4" in str(e) and re.search(r"reasoning|effort|thinking", str(e), re.I)):
             raise
-    async for ev in _stream({**ep, "reasoning_effort": ""}, messages, tools, max_tokens):
+    async for ev in _wrap_stream({**ep, "reasoning_effort": ""}, messages, tools, max_tokens):
         yield ev
 
 
@@ -425,10 +457,14 @@ def _first_int(m: dict[str, Any], keys: tuple[str, ...]) -> int | None:
 async def list_models(ep: dict[str, Any]) -> list[dict[str, Any]]:
     """Best-effort /models lookup, used by the settings UI to fill the model picker."""
     url, headers = _request(ep, "models")
-    async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
-        async with s.get(url, headers=headers) as resp:
-            await _check(resp)
-            j = await resp.json(content_type=None)
+    try:
+        async with aiohttp.ClientSession(timeout=aiohttp.ClientTimeout(total=20)) as s:
+            async with s.get(url, headers=headers) as resp:
+                await _check(resp)
+                j = await resp.json(content_type=None)
+    except (aiohttp.ClientError, asyncio.TimeoutError, OSError) as e:
+        msg = str(e) or type(e).__name__
+        raise LLMError(f"Could not reach the model endpoint: {type(e).__name__}: {msg}") from e
     out = []
     for m in j.get("data", []):
         arch = m.get("architecture") or {}

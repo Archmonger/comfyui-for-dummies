@@ -2,6 +2,7 @@
 from __future__ import annotations
 
 import asyncio
+import contextlib
 import json
 import os
 import re
@@ -173,7 +174,7 @@ def type_name(typ: Any) -> str:
 
 
 def has_control_widget(name: str, typ: Any, opts: dict[str, Any]) -> bool:
-    return bool(opts.get("control_after_generate")) or (typ == "INT" and name in SEED_NAMES)
+    return bool(opts.get("control_after_generate")) or (typ == "INT" and name.rsplit(".", 1)[-1] in SEED_NAMES)
 
 
 def has_upload_widget(opts: dict[str, Any]) -> bool:
@@ -235,31 +236,72 @@ def ui_to_api(ui: dict[str, Any], info: dict[str, Any]) -> Graph:
         named = n["widgets_values"] if isinstance(n.get("widgets_values"), dict) else {}   # some nodes store values by input name
         wv = [] if named else list(n.get("widgets_values") or [])
         wi = 0
-        for name, typ, opts, _req in input_specs(info, t):
-            if name in linked:
-                o = links.get(linked[name]["link"])
+
+        def consume_leaf(key: str, typ: Any, opts: dict[str, Any]) -> None:
+            nonlocal wi
+            if key in linked:
+                o = links.get(linked[key]["link"])
                 if o:
                     if o[0] in prim_values:
-                        inputs[name] = prim_values[o[0]]
+                        inputs[key] = prim_values[o[0]]
                     else:
                         r = resolve(o[0], o[1])
                         if r:
-                            inputs[name] = [str(r[0]), r[1]]
+                            inputs[key] = [str(r[0]), r[1]]
                 if is_widget(typ, opts):  # converted widget still occupies a value slot
                     wi += 1
-                    if has_control_widget(name, typ, opts):
+                    if has_control_widget(key, typ, opts):
                         wi += 1
-                continue
+                    if has_upload_widget(opts):
+                        wi += 1
+                return
             if is_widget(typ, opts):
-                if name in named:
-                    inputs[name] = named[name]
+                if key in named:
+                    inputs[key] = named[key]
                 elif wi < len(wv):
-                    inputs[name] = wv[wi]
+                    inputs[key] = wv[wi]
                 wi += 1
-                if has_control_widget(name, typ, opts):
+                if has_control_widget(key, typ, opts):
                     wi += 1
                 if has_upload_widget(opts):
                     wi += 1
+
+        def consume_sections(sections: dict[str, Any], prefix: str) -> None:
+            for section in ("required", "optional"):
+                for name, spec in ((sections or {}).get(section) or {}).items():
+                    typ = spec[0] if spec else "*"
+                    opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+                    key = f"{prefix}.{name}" if prefix else name
+                    if typ == "COMFY_DYNAMICCOMBO_V3":
+                        options = [o for o in opts.get("options") or [] if isinstance(o, dict)]
+                        keys = [o.get("key") for o in options]
+                        consume_leaf(key, keys, opts)
+                        chosen = inputs.get(key)
+                        for o in options:
+                            if o.get("key") == chosen:
+                                consume_sections(o.get("inputs") or {}, key)
+                                break
+                    elif typ == "COMFY_DYNAMICSLOT_V3":
+                        consume_leaf(key, "*", {**opts, "forceInput": True})
+                        if key in inputs:
+                            consume_sections(opts.get("inputs") or {}, key)
+                    elif typ == "COMFY_AUTOGROW_V3":
+                        tpl = opts.get("template") or {}
+                        names = list(tpl["names"]) if "names" in tpl else [f"{tpl.get('prefix', '')}{i}" for i in range(int(tpl.get("max") or 0))]
+                        inner = next((list(d.values())[0] for d in (tpl.get("input") or {}).values() if d), None)
+                        if inner is not None:
+                            ityp = inner[0] if inner else "*"
+                            iopts = inner[1] if len(inner) > 1 and isinstance(inner[1], dict) else {}
+                            for n_ in names:
+                                k = f"{key}.{n_}"
+                                if k in linked or k in named:
+                                    consume_leaf(k, ityp, iopts)
+                    elif typ == "COMFY_MATCHTYPE_V3":
+                        consume_leaf(key, (opts.get("template") or {}).get("allowed_types") or "*", opts)
+                    else:
+                        consume_leaf(key, typ, opts)
+
+        consume_sections(info[t].get("input") or {}, "")
         graph[str(nid)] = {"class_type": t, "inputs": inputs, "_meta": {"title": n.get("title") or t}}
     if unsupported:
         raise WorkflowError(
@@ -323,6 +365,12 @@ def api_to_ui(graph: Graph, info: dict[str, Any]) -> dict[str, Any]:
                 out_type = _out_type(info, graph[str(v[0])]["class_type"], v[1])
                 links.append([link_id, int_ids[str(v[0])], v[1], int_ids[nid], len(ui_inputs) - 1, out_type])
                 out_links.setdefault((str(v[0]), v[1]), []).append(link_id)
+                if is_widget(typ, opts):  # converted widget still owns its slot(s) in widgets_values
+                    widgets_values.append(opts.get("default", _combo_default(typ)))
+                    if has_control_widget(name, typ, opts):
+                        widgets_values.append("randomize")
+                    if has_upload_widget(opts):
+                        widgets_values.append("image")
             elif is_widget(typ, opts):
                 widgets_values.append(v if v is not None else opts.get("default", _combo_default(typ)))
                 if has_control_widget(name, typ, opts):
@@ -369,17 +417,30 @@ def _out_type(info, class_type, slot) -> str:
 
 
 def _is_link(v: Any) -> bool:
-    return isinstance(v, list) and len(v) == 2 and isinstance(v[1], int) and isinstance(v[0], (str, int))
+    return (isinstance(v, list) and len(v) == 2
+            and isinstance(v[1], int) and not isinstance(v[1], bool)
+            and isinstance(v[0], (str, int)) and not isinstance(v[0], bool))
 
 
 # ---------------------------------------------------------------- validation
 def _types_compatible(out_type: str, in_type: str) -> bool:
     """ComfyUI types may be comma-joined unions (e.g. 'MESH,FILE_3D_GLB,...'); compatible if they share a member."""
-    if in_type == "COMBO":
+    if in_type == "COMBO" or out_type == "COMFY_MATCHTYPE_V3" or in_type == "COMFY_MATCHTYPE_V3":
         return True
     o = {x.strip() for x in out_type.split(",")}
     i = {x.strip() for x in in_type.split(",")}
     return "*" in o or "*" in i or bool(o & i)
+
+
+def _accepts_literal(typ: Any, opts: dict[str, Any]) -> bool:
+    if opts.get("forceInput"):
+        return False
+    if is_widget(typ, opts):
+        return True
+    if isinstance(typ, str):
+        parts = {x.strip() for x in typ.split(",")}
+        return "*" in parts or bool(parts & PRIMITIVE_TYPES)
+    return False
 
 
 def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
@@ -401,8 +462,13 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
         specs = input_specs(info, ct, given)
         known = {s[0] for s in specs}
         dyn = {s[0] for s in specs if s[2].get("dynamic")}
+        extra_ok: set[str] = set()
+        if any(has_upload_widget(o) for _, _, o, _ in specs):
+            extra_ok.add("upload")
+        if any(has_control_widget(n, t, o) for n, t, o, _ in specs):
+            extra_ok.add("control_after_generate")
         for name in given:
-            if name not in known:
+            if name not in known and name not in extra_ok:
                 later = sorted({s[0] for s in input_specs(info, ct, doc=True) if s[0].endswith("." + name)})
                 hint = f" Did you mean '{later[0]}'? Nested inputs use dotted keys and exist only for the matching option." if later else ""
                 problems.append(f"Node {nid} ({ct}): unknown input '{name}'.{hint} Valid inputs: {', '.join(sorted(known))}")
@@ -413,18 +479,22 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
                     problems.append(f"Node {nid} ({ct}): missing required input '{name}' ({type_name(typ)}).")
                 continue
             if _is_link(v):
+                if isinstance(v[0], int):
+                    problems.append(f"Node {nid} ({ct}).{name}: link node id {v[0]} must be a string (\"{v[0]}\"), not an integer.")
                 src = graph.get(str(v[0]))
                 if not isinstance(src, dict):
                     problems.append(f"Node {nid} ({ct}).{name}: links to missing node {v[0]}.")
                 else:
                     outs = info.get(src.get("class_type"), {}).get("output", [])
-                    if v[1] >= len(outs):
+                    if v[1] < 0 or v[1] >= len(outs):
                         problems.append(f"Node {nid} ({ct}).{name}: node {v[0]} has no output slot {v[1]}.")
                     else:
                         ot = outs[v[1]]
                         it = type_name(typ)
                         if isinstance(ot, str) and not _types_compatible(ot, it):
                             problems.append(f"Node {nid} ({ct}).{name}: expects {it} but node {v[0]} slot {v[1]} outputs {ot}.")
+            elif not _accepts_literal(typ, opts):
+                problems.append(f"Node {nid} ({ct}).{name}: expects a link [\"<node_id>\", <slot>] of type {type_name(typ)}, got {v!r}.")
             elif name in dyn and isinstance(v, dict):
                 problems.append(f"Node {nid} ({ct}).{name}: give the option name as a plain string (one of {', '.join(map(str, typ))}) "
                                 f"and its nested inputs as separate dotted keys such as '{name}.<input>', not as an object.")
@@ -584,8 +654,9 @@ def describe_graph(graph: Graph, info: dict[str, Any], max_str: int = 240) -> st
 
 
 # ---------------------------------------------------------------- applying input overrides
-def apply_inputs(graph: Graph, overrides: dict[str, Any]) -> list[str]:
-    """overrides like {"6.text": "a cat", "3.seed": -1}. Returns list of applied notes."""
+def apply_inputs(graph: Graph, overrides: dict[str, Any], info: dict[str, Any] | None = None) -> list[str]:
+    """overrides like {"6.text": "a cat", "3.seed": -1}. Returns list of applied notes.
+    With `info` (object_info), a random seed stays inside the range the node accepts."""
     notes = []
     for key, val in (overrides or {}).items():
         if "." not in key:
@@ -594,7 +665,13 @@ def apply_inputs(graph: Graph, overrides: dict[str, Any]) -> list[str]:
         if nid not in graph:
             raise WorkflowError(f"Override '{key}': workflow has no node {nid}.")
         if val == -1 and inp in SEED_NAMES | {"seed", "noise_seed"}:
-            val = int.from_bytes(os.urandom(6), "big")
+            lo, hi = 0, 2 ** 48 - 1
+            node = graph[nid]
+            for name, typ, opts, _req in input_specs(info or {}, node.get("class_type", ""), node.get("inputs")):
+                if name == inp and typ == "INT":
+                    with contextlib.suppress(TypeError, ValueError):
+                        lo, hi = max(lo, int(opts.get("min", lo))), min(hi, int(opts.get("max", hi)))
+            val = lo + int.from_bytes(os.urandom(8), "big") % (hi - lo + 1) if hi >= lo else lo
             notes.append(f"{key} randomized to {val}")
         graph[nid].setdefault("inputs", {})[inp] = val
     return notes
@@ -692,19 +769,6 @@ async def run_graph(
         t0 = time.time()
         try:
             while True:
-                if time.time() - t0 > timeout:
-                    q = await (await s.get(f"{base}/queue")).json()
-                    if state["node"] is None and not any(i[1] == pid for i in q.get("queue_running", [])):
-                        # Never started: remove only our queued prompt; never interrupt the job that is actually running.
-                        await s.post(f"{base}/queue", json={"delete": [pid]})
-                        ahead = len(q.get("queue_running", [])) + sum(1 for i in q.get("queue_pending", []) if i[0] < next((j[0] for j in q.get("queue_pending", []) if j[1] == pid), 1 << 60))
-                        raise WorkflowError(
-                            f"Queued but never executed: waited {int(timeout)}s and the workflow did not start, so it was removed from the queue. "
-                            f"ComfyUI runs one workflow at a time and {ahead} other job(s) were ahead of it (another workflow was still running). "
-                            "Nothing ran and no settings were wrong. Wait for the running job to finish, or tell the user it is busy, then run it again "
-                            "(optionally with a larger timeout_s).")
-                    await _interrupt(s, base, pid)
-                    raise WorkflowError(f"Timed out after {int(timeout)}s waiting for the workflow; it was cancelled.")
                 async with s.get(f"{base}/history/{pid}") as r:
                     hist = await r.json()
                 if pid in hist:
@@ -720,11 +784,28 @@ async def run_graph(
                             f"{detail.get('exception_message', 'unknown error')}".strip()
                         )
                     return {"prompt_id": pid, "outputs": collect_outputs(entry, graph), "seconds": round(time.time() - t0, 1)}
+                elapsed = time.time() - t0
+                if elapsed > timeout:
+                    async with s.get(f"{base}/queue") as qr:
+                        q = await qr.json()
+                    if state["node"] is None and not any(i[1] == pid for i in q.get("queue_running", [])):
+                        # Never started: remove only our queued prompt; never interrupt the job that is actually running.
+                        async with s.post(f"{base}/queue", json={"delete": [pid]}):
+                            pass
+                        ahead = len(q.get("queue_running", [])) + sum(1 for i in q.get("queue_pending", []) if i[0] < next((j[0] for j in q.get("queue_pending", []) if j[1] == pid), 1 << 60))
+                        raise WorkflowError(
+                            f"Queued but never executed: waited {int(timeout)}s and the workflow did not start, so it was removed from the queue. "
+                            f"ComfyUI runs one workflow at a time and {ahead} other job(s) were ahead of it (another workflow was still running). "
+                            "Nothing ran and no settings were wrong. Wait for the running job to finish, or tell the user it is busy, then run it again "
+                            "(optionally with a larger timeout_s).")
+                    await _interrupt(s, base, pid)
+                    raise WorkflowError(f"Timed out after {int(timeout)}s waiting for the workflow; it was cancelled.")
                 if on_progress and state["node"] is None:
-                    q = await (await s.get(f"{base}/queue")).json()
+                    async with s.get(f"{base}/queue") as qr:
+                        q = await qr.json()
                     pend = [i for i in q.get("queue_pending", []) if i[1] == pid]
-                    await on_progress({"stage": "queued" if pend else "starting", "elapsed": round(time.time() - t0)})
-                await asyncio.sleep(1.5)
+                    await on_progress({"stage": "queued" if pend else "starting", "elapsed": round(elapsed)})
+                await asyncio.sleep(min(1.5, max(0.05, timeout - elapsed + 0.05)))
         except asyncio.CancelledError:
             await asyncio.shield(_interrupt(s, base, pid))
             raise

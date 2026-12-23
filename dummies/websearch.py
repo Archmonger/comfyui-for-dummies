@@ -21,9 +21,15 @@ class SearchError(Exception):
     pass
 
 
+def _why(e: BaseException) -> str:
+    return "timed out" if isinstance(e, asyncio.TimeoutError) else (str(e) or type(e).__name__)
+
+
 # ---------------------------------------------------------------- image search
 async def _ddg_images(s: aiohttp.ClientSession, query: str, offset: int) -> list[dict[str, Any]]:
     async with s.get("https://duckduckgo.com/", params={"q": query}) as r:
+        if r.status != 200:
+            raise SearchError(f"DuckDuckGo answered HTTP {r.status}")
         page = await r.text()
     m = re.search(r"vqd=[\"']?([\d-]+)", page)
     if not m:
@@ -45,6 +51,8 @@ async def _ddg_images(s: aiohttp.ClientSession, query: str, offset: int) -> list
 async def _bing_images(s: aiohttp.ClientSession, query: str, offset: int) -> list[dict[str, Any]]:
     params = {"q": query, "first": str(offset), "count": "35", "mmasync": "1"}
     async with s.get("https://www.bing.com/images/async", params=params) as r:
+        if r.status != 200:
+            raise SearchError(f"Bing answered HTTP {r.status}")
         page = await r.text()
     out = []
     for block in re.findall(r'<li[^>]*>(.*?)</li>', page, re.S):
@@ -75,21 +83,21 @@ async def image_search(query: str, results: int = 5, next_: int = 0) -> tuple[li
     seen = {x["image"] for x in items}
     async with aiohttp.ClientSession(headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}, timeout=TIMEOUT) as s:
         while len(items) < next_ + results and not exhausted:
-            batch, prov = [], ""
+            batch, prov, ddg_err = [], "", None
             try:
                 batch, prov = await _ddg_images(s, query, len(items)), "DuckDuckGo"
-            except (SearchError, aiohttp.ClientError, asyncio.TimeoutError):
-                pass
+            except (SearchError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+                ddg_err = e
             if not batch:
                 try:
                     batch, prov = await _bing_images(s, query, len(items)), "Bing (DuckDuckGo unavailable)"
-                except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-                    if not items:
-                        raise SearchError(f"image search failed: {type(e).__name__}: {e}") from e
+                except (SearchError, aiohttp.ClientError, asyncio.TimeoutError) as e:
+                    if ddg_err is not None:   # both are down or blocking: an outage, not "no (more) images"
+                        raise SearchError(f"image search failed: DuckDuckGo: {_why(ddg_err)}; Bing: {_why(e)}. Try again shortly.") from e
             new = [x for x in batch if x["image"] not in seen]
             seen.update(x["image"] for x in new)
             if not new:
-                exhausted = True
+                exhausted = ddg_err is None   # an answer from a fallback alone is not proof that the results have ended
                 break
             items += new
             provider = provider if provider not in ("", "cache") else prov
@@ -121,25 +129,32 @@ async def reverse_image_search(content: str, kind: str, page: int = 1) -> tuple[
     try:
         return await _tineye(content, kind, page, headers)
     except (aiohttp.ClientError, asyncio.TimeoutError) as e:
-        raise SearchError(f"TinEye could not be reached: {type(e).__name__}: {e}") from e
+        raise SearchError(f"TinEye could not be reached: {_why(e)}") from e
 
 
 async def _tineye(content: str, kind: str, page: int, headers: dict[str, str]) -> tuple[list[dict[str, Any]], int | None]:
+    page = max(1, page)
+    blob = b""
+    if kind.lower() != "url":   # checked before anything is sent
+        raw = re.sub(r"\s+", "", content.split(",", 1)[1] if content.startswith("data:") else content)
+        try:
+            blob = base64.b64decode(raw, validate=True)
+        except Exception as e:
+            raise SearchError("content is not valid base64 image data (for an image URL use type 'URL').") from e
+        if not blob:
+            raise SearchError("content is empty: give the base64 image data.")
     async with aiohttp.ClientSession(headers=headers, timeout=TIMEOUT) as s:
-        params: dict[str, str] = {"page": str(max(1, page)), "sort": "score", "order": "desc"}
+        params: dict[str, str] = {"page": str(page), "sort": "score", "order": "desc"}
         if kind.lower() == "url":
             params["url"] = content.strip()
         else:
-            raw = content.split(",", 1)[1] if content.startswith("data:") else content
-            try:
-                blob = base64.b64decode(raw, validate=False)
-            except Exception as e:
-                raise SearchError("content is not valid base64") from e
             form = aiohttp.FormData()
             form.add_field("image", blob, filename="image.jpg", content_type="image/jpeg")
             async with s.post(TINEYE + "/search", data=form, allow_redirects=True) as r:
                 if r.status == 403:
                     raise SearchError(_blocked())
+                if r.status >= 400:
+                    raise SearchError(f"TinEye returned HTTP {r.status} for the upload" + (" (rate limited; retry later)." if r.status == 429 else "."))
                 m = re.search(r"/search/([0-9a-f]{16,})", str(r.url))
             if not m:
                 raise SearchError("TinEye did not accept the uploaded image")

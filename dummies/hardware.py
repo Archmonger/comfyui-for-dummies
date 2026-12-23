@@ -13,6 +13,10 @@ from typing import Any
 MB = 1024 * 1024
 _LABELS = {"vram": "Dedicated VRAM", "gtt": "GTT (Unified) memory", "shared": "Shared GPU memory", "unified": "Unified memory"}
 _SHARED_NOTE = ". It is shared with system RAM and is where models are actually loaded, so treat it as the usable video memory"
+_DISCRETE_RE = re.compile(
+    r"\b(GeForce|GTX|Quadro|Tesla|TITAN|RTX|Radeon\s+(RX|VII|PRO\s+W)|Instinct|Arc\s+[AB]\d|Arc\s+Pro\s+[AB]|(A|H|B|L|V|P|T)\d{2,3})\b",
+    re.I,
+)
 
 
 def _mb(v: Any) -> float:
@@ -36,14 +40,19 @@ def monitor_pools() -> tuple[str, list[tuple[str, float, float]]]:
                 continue   # the monitor stopped updating
             if isinstance(st.get("gpus"), list) and st["gpus"] and isinstance(st["gpus"][0], dict):
                 st = st["gpus"][0]
-            pools = []
+            raw_pools = []
             for k, total in st.items():
                 if not isinstance(k, str) or not k.endswith("_total") or isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
                     continue
+                pool = k[:-6].lower()
+                if pool not in _LABELS:
+                    continue
                 used = st.get(k[:-6] + "_used")
                 if isinstance(used, (int, float)) and not isinstance(used, bool):
-                    pools.append((k[:-6], _mb(total), _mb(used)))
-            if pools:
+                    raw_pools.append((pool, float(total), float(used)))
+            if raw_pools:
+                scale = MB if any(t > 16 * MB for _, t, _ in raw_pools) else 1.0
+                pools = [(p, t / scale, u / scale) for p, t, u in raw_pools]
                 return str(st.get("gpu_name") or st.get("name") or ""), pools
     return "", []
 
@@ -99,7 +108,14 @@ def prompt_block() -> str:
     for d in gpus:
         lines.append(f"- GPU: {_clean(d['name'])}")
         # Integrated graphics and Apple silicon have no memory of their own: their "VRAM" is system RAM.
-        shared = d["type"] == "mps" or (core and d["total"] >= 0.75 * core["ram_total"])
+        shared = (
+            d["type"] == "mps"
+            or (
+                bool(core and core.get("ram_total"))
+                and not _DISCRETE_RE.search(d.get("name") or "")
+                and 0.75 * core["ram_total"] <= d["total"] <= 1.02 * core["ram_total"]
+            )
+        )
         lines.append(_line("Unified memory" if shared else "VRAM", d["total"] / MB, (d["total"] - d["free"]) / MB) + (_SHARED_NOTE if shared else ""))
     if core and not gpus and not pools:
         lines.append("- No GPU: models run on the CPU")

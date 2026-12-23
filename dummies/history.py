@@ -92,14 +92,23 @@ def _matches(text: str, query: str, words: list[str]) -> tuple[float, list[int]]
     return 0.9 * frac, [best_p]
 
 
-def search(query: str, conversation_id: str | None, before: int, after: int, max_results: int) -> list[dict[str, Any]]:
+def _without_pending_calls(msgs: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    """Drop tool calls that have no result yet: in the chat that is searching, that is the search call itself, which would
+    otherwise always be the best match for its own query."""
+    done = {m.get("tool_call_id") for m in msgs if m["role"] == "tool"}
+    return [{**m, "tool_calls": [c for c in m["tool_calls"] if c.get("id") in done]} if m["role"] == "assistant" and m.get("tool_calls") else m
+            for m in msgs]
+
+
+def search(query: str, conversation_id: str | None, before: int, after: int, max_results: int, current: str | None = None) -> list[dict[str, Any]]:
     words = _WORD.findall(query.lower())
     convs = [store.get_conversation(conversation_id)] if conversation_id else store.list_conversations()
     hits: list[dict[str, Any]] = []
     for order, c in enumerate(convs):
         if not c:
             continue
-        for m in transcript(c["id"]):
+        msgs = transcript(c["id"])
+        for m in _without_pending_calls(msgs) if c["id"] == current else msgs:
             text = message_text(m)
             score, spots = _matches(text, query, words)
             for pos in spots[:3]:

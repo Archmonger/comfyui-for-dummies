@@ -115,6 +115,8 @@ def edit(mid: str, text: str) -> bool:
         items = _load()
         for m in items:
             if m["id"] == _norm(mid):
+                if not check(text):
+                    raise ValueError("A memory can't be empty. Remove it instead.")
                 m["text"] = check(text)
                 m["modified"] = time.time()
                 _save(items)
