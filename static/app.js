@@ -517,7 +517,7 @@ async function openConv(id) {
   pinBottom();
   setRunning(c.running);
   if (c.running) streamRun(id, 0);
-  refreshList();
+  refreshList().then(() => { if (state.cid === id) markSeen(); });
 }
 
 async function loadMemories() {
@@ -552,42 +552,80 @@ function setRunning(r) {
   const b = $("#send-btn"); b.classList.toggle("stop", r); b.textContent = r ? "■" : "➤"; b.title = r ? "Stop" : "Send"; b.disabled = false;
 }
 
+// Resolves when the tab is usable again. Several signals, because visibilitychange alone is missed after sleep, bfcache restores and some window switches.
+const WAKE = ["visibilitychange", "pageshow", "focus", "online"];
+function untilWake(ms) {
+  return new Promise((res) => {
+    const done = () => { WAKE.forEach((n) => (n === "visibilitychange" ? document : window).removeEventListener(n, done)); clearTimeout(t); res(); };
+    WAKE.forEach((n) => (n === "visibilitychange" ? document : window).addEventListener(n, done));
+    const t = setTimeout(done, ms);
+  });
+}
+const STALL_MS = 40000;   // the server sends a keepalive every 15 s, so a longer silence means the connection is dead
 async function streamRun(cid, from) {
   const token = ++state.streamToken;
-  let n = from, finished = false;
-  while (token === state.streamToken && !finished) {
+  let n = from, finished = false, resync = false, run = "";
+  while (token === state.streamToken && !finished && !resync) {
+    const ac = new AbortController();
+    const onHide = () => { if (document.hidden) ac.abort(); };
+    let stall = 0;
     try {
       // Hidden tabs release their connection: browsers allow only ~6 per host, and idle SSE streams starve new page loads.
-      while (document.hidden && token === state.streamToken) await new Promise((res) => document.addEventListener("visibilitychange", res, { once: true }));
+      while (document.hidden && token === state.streamToken) await untilWake(30000);
       if (token !== state.streamToken) return;
-      const ac = new AbortController();
-      const onHide = () => { if (document.hidden) ac.abort(); };
       document.addEventListener("visibilitychange", onHide);
-      const r = await fetch(`/simple/api/conversations/${cid}/stream?from=${n}`, { signal: ac.signal });
+      const alive = () => { clearTimeout(stall); stall = setTimeout(() => ac.abort(), STALL_MS); };
+      alive();
+      const r = await fetch(`/simple/api/conversations/${cid}/stream?from=${n}${run ? `&run=${run}` : ""}`, { signal: ac.signal, cache: "no-store" });
+      if (!r.ok) throw new Error(`HTTP ${r.status}`);
+      run = run || r.headers.get("X-Run-Id") || "";
       const reader = r.body.getReader(); const dec = new TextDecoder(); let buf = "";
-      while (token === state.streamToken) {
+      while (token === state.streamToken && !finished && !resync) {
         const { value, done } = await reader.read(); if (done) break;
+        alive();
         buf += dec.decode(value, { stream: true });
         let idx;
         while ((idx = buf.indexOf("\n\n")) >= 0) {
           const chunk = buf.slice(0, idx); buf = buf.slice(idx + 2);
           const line = chunk.split("\n").find((l) => l.startsWith("data:")); if (!line) continue;
-          const ev = JSON.parse(line.slice(5)); n++;
+          const ev = JSON.parse(line.slice(5));
           if (token !== state.streamToken) return;
-          handleEvent(ev);
+          if (ev.type === "resync") { resync = true; break; }
+          n++;
+          try { handleEvent(ev); } catch (e) { console.error(e); }
           if (ev.type === "done") { finished = true; }
         }
       }
-      document.removeEventListener("visibilitychange", onHide);
+      if (!finished && !resync) await new Promise((r) => setTimeout(r, 300));   // closed early: reconnect, but never in a tight loop
     } catch (e) {
-      if (e?.name === "AbortError") continue; await new Promise((r) => setTimeout(r, 1200)); }
+      if (!(e?.name === "AbortError" && document.hidden)) await untilWake(1200);
+    } finally {
+      clearTimeout(stall); document.removeEventListener("visibilitychange", onHide); ac.abort();
+    }
   }
-  if (token === state.streamToken) {
-    setRunning(false);
-    await refreshList();
-    if (finished && state.settings?.notify_done) notifyDone(cid);
-  }
+  if (token !== state.streamToken) return;
+  if (resync) return openConv(cid);   // the run we followed is gone or was replaced: reload the chat from the server
+  setRunning(false);
+  await refreshList();
+  markSeen();
+  if (finished && state.settings?.notify_done) notifyDone(cid);
 }
+// What the open chat looked like when we last rendered it, to notice changes made while the tab was away.
+function markSeen() { const c = state.convs?.find((x) => x.id === state.cid); state.seen = c ? `${c.updated}` : undefined; }
+let waking = false;
+async function onWake() {
+  if (document.hidden || waking) return;
+  waking = true;
+  try {
+    await refreshList();
+    const c = state.convs.find((x) => x.id === state.cid);
+    if (!c || state.running) return;   // a running chat is handled by its own stream loop
+    if (c.running || (state.seen !== undefined && state.seen !== `${c.updated}`)) await openConv(c.id);
+  } catch (e) {} finally { waking = false; }
+}
+document.addEventListener("visibilitychange", onWake);
+window.addEventListener("pageshow", (e) => { if (e.persisted) onWake(); });
+window.addEventListener("online", onWake);
 // Browsers only allow system notifications on HTTPS (or localhost) pages. Everywhere else we fall back to flagging the tab title.
 const canNotify = () => window.isSecureContext && "Notification" in window;
 let baseTitle = null;

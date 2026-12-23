@@ -238,6 +238,7 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any], conv_id: st
 class RunState:
     def __init__(self, conv_id: str):
         self.conv_id = conv_id
+        self.run_id = f"{time.time_ns():x}"   # lets a reconnecting client notice that the run it was following was replaced
         self.events: list[dict[str, Any]] = []
         self.cond = asyncio.Condition()
         self.finished = False

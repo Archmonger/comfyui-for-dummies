@@ -240,12 +240,18 @@ def register(routes: web.RouteTableDef) -> None:
         rs = agent.RUNS.get(cid)
         resp = web.StreamResponse(headers={
             "Content-Type": "text/event-stream", "Cache-Control": "no-cache", "X-Accel-Buffering": "no",
+            "X-Run-Id": rs.run_id if rs else "",
         })
         await resp.prepare(request)
+        i = int(request.query.get("from", 0))
+        want = request.query.get("run", "")
+        # A client resuming a run that is gone (server restart) or was replaced cannot continue by offset: tell it to reload.
+        if (want or i) and (not rs or (want and want != rs.run_id) or i > len(rs.events)):
+            await resp.write(b"data: " + json.dumps({"type": "resync"}).encode() + b"\n\n")
+            return resp
         if not rs:
             await resp.write(b"data: " + json.dumps({"type": "done"}).encode() + b"\n\n")
             return resp
-        i = int(request.query.get("from", 0))
         try:
             while True:
                 async with rs.cond:
