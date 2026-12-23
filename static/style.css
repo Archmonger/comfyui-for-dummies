@@ -259,19 +259,16 @@ dialog { width: min(860px, 94vw); }
 .dd-btn.dd-inline { width: auto; max-width: 210px; background: transparent; border: 0; color: var(--fg-dim); font-size: 12.5px; padding: 4px 6px; align-self: center; }
 .dd-btn.dd-inline:hover { background: #3a3a3a; color: var(--fg); }
 .dd-btn.dd-inline span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
-.dd-combo { position: relative; display: block; flex: 1; }
-.dd-combo input { width: 100%; padding-right: 28px; box-sizing: border-box; }
-.dd-chev { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); background: none; border: 0; color: var(--fg-dim); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
+.dd-combo { position: relative; flex: 1; display: flex; align-items: center; align-self: flex-start; width: 100%; }
+.dd-combo input { flex: 1; min-width: 0; width: 100%; padding-right: 28px; box-sizing: border-box; }
+.dd-chev { position: absolute; right: 4px; top: 50%; transform: translateY(-50%); display: flex; align-items: center; background: none; border: 0; color: var(--fg-dim); padding: 4px 6px; border-radius: 6px; cursor: pointer; }
 .dd-chev:hover { color: var(--fg); background: #373737; }
 .models-pick { display: flex; gap: 8px; align-items: center; }
 .dd-menu { position: fixed; z-index: 100000; overflow-y: auto; background: #2a2a2a; border: 1px solid var(--border); border-radius: 10px; padding: 4px; box-shadow: 0 8px 24px #000a; }
 .dd-item { display: block; width: 100%; text-align: left; background: none; border: 0; color: var(--fg); padding: 7px 10px; border-radius: 6px; font-size: 13px; cursor: pointer; white-space: nowrap; }
 .dd-item:hover { background: #373737; }
 .dd-item.sel { background: #373737; font-weight: 600; }
-.dd-combo { display: flex; align-items: center; align-self: flex-start; width: 100%; }
-.dd-combo input { flex: 1; min-width: 0; }
 .models-pick .dd-combo { flex: 1; width: auto; }
-.dd-chev { display: flex; align-items: center; }
 
 .pcap { font-size: 12.5px; color: var(--fg-dim); margin-top: 4px; line-height: 1.35; overflow-wrap: anywhere; }
 .media.presented { align-items: flex-start; --pw: 380px; }
@@ -354,7 +351,7 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
   pre { overflow-x: auto; }
 }
 @media (max-width: 760px) {
-  #composer .dd, #composer .dd-btn { max-width: 120px; }
+  #composer .dd-btn { max-width: 120px; }
   #composer .dd-btn span { overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
   #composer textarea { min-width: 0; }
 }
@@ -379,12 +376,12 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
   #gal-grid { padding: 10px 12px 20px; }
   #gallery header { padding-left: 12px; padding-right: 12px; }
 }
-@media (max-width: 760px) { dialog .row, dialog .grid2, dialog .two { grid-template-columns: 1fr; flex-direction: column; } dialog input, dialog select { max-width: 100%; box-sizing: border-box; } }
+@media (max-width: 760px) { dialog .row { grid-template-columns: 1fr; flex-direction: column; } dialog input, dialog select { max-width: 100%; box-sizing: border-box; } }
 /* mobile v3 */
 @media (max-width: 760px) {
   #composer { grid-template-columns: auto minmax(0, 1fr) auto; }
   #endpoint-select { width: 100%; max-width: 100%; justify-self: stretch; text-overflow: ellipsis; }
-  #composer .dd, #composer .dd-btn.dd-inline { max-width: 100%; }
+  #composer .dd-btn.dd-inline { max-width: 100%; }
   #composer textarea { transition: min-height .25s ease, height .25s ease; }
 }
 
@@ -471,7 +468,5 @@ body.wide-chat .msg, body.wide-chat .compaction, body.wide-chat .compact-note, b
 .set-group small { display: block; text-transform: none; letter-spacing: 0; font-weight: 400; color: #777; margin-top: 2px; }
 #notify-note { margin: -4px 0 10px 28px; }
 @media (max-width: 760px) { #gal-tools { margin-left: 0; width: 100%; } #gal-q { flex: 1; min-width: 0; } }
-#gal-tools .dd-btn { width: auto; min-width: 150px; }
 #gal-tools input { height: 100%; box-sizing: border-box; }
 #gal-tools .dd-btn { width: auto; min-width: 150px; }
-#gal-tools input { height: 100%; box-sizing: border-box; }

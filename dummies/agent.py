@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import datetime as dt
 import json
 import time
 from pathlib import Path
@@ -12,7 +11,15 @@ from . import hardware, media, memories, reviewer, store, titles, tools
 from .config import get_endpoint, load_settings
 from .llm import LLMError, stream_completion, with_limits
 
-from . import memories  # noqa: E402
+_BG: set[asyncio.Task] = set()
+
+
+def spawn(coro) -> asyncio.Task:
+    """Start a background task and keep a reference to it (asyncio itself only holds weak ones)."""
+    t = asyncio.ensure_future(coro)
+    _BG.add(t)
+    t.add_done_callback(_BG.discard)
+    return t
 
 SYSTEM_PROMPT = """You are ComfyUI For Dummies, a friendly assistant that makes ComfyUI easy for people who don't know how it works. \
 The user describes what they want (an image, a video, an edit, a transformation of something they attached) in plain language, \
@@ -120,11 +127,11 @@ def _split_summary(history: list[dict[str, Any]]) -> tuple[dict[str, Any] | None
     return last, [m for m in history if m["role"] != "summary" and m["id"] > upto]
 
 
-async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[str, Any]], threshold: float, keep: int = 15) -> list[dict[str, Any]]:
+async def maybe_compact(rs: RunState, ep: dict[str, Any], history: list[dict[str, Any]], threshold: float, keep: int = 15) -> list[dict[str, Any]]:
     """Summarize older messages once the context passes `threshold` of the model's window."""
     ctx = int(ep.get("context_window") or 0)
     summary, live = _split_summary(history)
-    if not ctx or len(live) < 3:
+    if not ctx or len(live) < 3 or rs.compact_failed:
         return history
     last_a = next((i for i in range(len(live) - 1, -1, -1) if live[i]["role"] == "assistant" and (live[i].get("usage") or {}).get("input")), None)
     if last_a is not None:
@@ -166,11 +173,12 @@ async def maybe_compact(rs: "RunState", ep: dict[str, Any], history: list[dict[s
                 "(exact names), results and problems, and anything still pending. No preamble.",
             "Summarize this conversation so far:\n\n" + transcript, 1500)
     except Exception:
-        return history
-    if not text:
-        return history
-    mid = store.add_message(rs.conv_id, "summary", {"text": text, "upto": upto})
+        text = ""
     await rs.emit({"type": "status", "text": ""})
+    if not text:
+        rs.compact_failed = True   # do not repeat a failing summary request on every tool round of this run
+        return history
+    store.add_message(rs.conv_id, "summary", {"text": text, "upto": upto})
     await rs.emit({"type": "compaction", "text": text})
     return store.get_messages(rs.conv_id)
 
@@ -219,7 +227,9 @@ async def prepare(history: list[dict[str, Any]], ep: dict[str, Any], conv_id: st
         elif r == "assistant":
             close_pending()
             calls = m.get("tool_calls") or []
-            out.append({"role": "assistant", "text": m.get("text") or "", "tool_calls": calls})
+            th = m.get("thinking") or {}   # provider-signed reasoning: only valid for the endpoint that produced it
+            out.append({"role": "assistant", "text": m.get("text") or "", "tool_calls": calls,
+                        **({"thinking": th["blocks"]} if th.get("blocks") and th.get("endpoint") == ep.get("id") and ep.get("api_format") == "anthropic" else {})})
             pending.update(c["id"] for c in calls)
         elif r == "tool":
             pending.discard(m["tool_call_id"])
@@ -246,6 +256,7 @@ class RunState:
         self.base_msg_id = 0
         self.recent: list[str] = []   # signatures of the latest tool calls, for loop detection
         self.fail_streak = 0          # consecutive failed tool calls
+        self.compact_failed = False
 
     async def emit(self, ev: dict[str, Any]) -> None:
         async with self.cond:
@@ -332,26 +343,15 @@ async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoin
     conv = store.get_conversation(conv_id)
     if conv and conv["title"] == "New chat":
         store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
-    if conv and conv["title"] == "New chat":
         cfg = load_settings()
         if cfg.get("auto_title", True):
-            asyncio.create_task(titles.auto_title(conv_id, endpoint))
+            spawn(titles.auto_title(conv_id, endpoint))
         if cfg.get("auto_suggestions", True):
-            asyncio.create_task(titles.auto_suggestions(endpoint))
+            spawn(titles.auto_suggestions(endpoint))
     return await _begin(conv_id, endpoint, mid)
 
 
-async def start_regenerate(conv_id: str, endpoint: dict[str, Any]) -> RunState:
-    msgs = store.get_messages(conv_id)
-    users = [m for m in msgs if m["role"] == "user"]
-    if not users:
-        raise ValueError("Nothing to regenerate.")
-    last = users[-1]
-    store.delete_messages_from(conv_id, last["id"] + 1)
-    return await _begin(conv_id, endpoint, last["id"], replay_user=True)
-
-
-async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int, replay_user: bool = False) -> RunState:
+async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int) -> RunState:
     reviewer.cancel(conv_id)
     rs = RunState(conv_id)
     rs.base_msg_id = first_msg_id
@@ -368,11 +368,24 @@ async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int, repl
 
 
 async def cancel(conv_id: str) -> bool:
+    """Stop the run and wait until it has written its final messages, so callers may delete the chat right after."""
     rs = RUNS.get(conv_id)
-    if rs and rs.task and not rs.finished:
+    if rs and rs.task and not rs.task.done():
         rs.task.cancel()
+        await asyncio.gather(rs.task, return_exceptions=True)
         return True
     return False
+
+
+def forget(conv_id: str) -> None:
+    """Drop in-memory state of a deleted chat."""
+    RUNS.pop(conv_id, None)
+    reviewer.forget(conv_id)
+
+
+def _expire(rs: RunState) -> None:
+    if RUNS.get(rs.conv_id) is rs:
+        del RUNS[rs.conv_id]
 
 
 def _finish_usage(usage: dict[str, Any], t_start: float, t_first: float | None, t_end: float) -> dict[str, Any]:
@@ -396,19 +409,19 @@ def _finish_usage(usage: dict[str, Any], t_start: float, t_first: float | None, 
 
 async def _run(rs: RunState, ep: dict[str, Any]) -> None:
     cid = rs.conv_id
-    settings = load_settings()
-    ep = await with_limits(ep)   # fills an unset context window / max output from the model API
-    max_tokens = ep.get("max_output_tokens") or None
-    keep = max(2, int(settings.get("compact_keep") or 15))
-    threshold = min(95, max(30, int(settings.get("compact_threshold") or 80))) / 100
     text = reasoning = ""
     calls: list[dict[str, Any]] = []
-    try:
+    try:   # everything, setup included, must reach the `finally` below or the chat would stay "running" forever
+        settings = load_settings()
+        ep = await with_limits(ep)   # fills an unset context window / max output from the model API
+        max_tokens = ep.get("max_output_tokens") or None
+        keep = max(2, int(settings.get("compact_keep") or 15))
+        threshold = min(95, max(30, int(settings.get("compact_threshold") or 80))) / 100
         while True:   # no cap on tool rounds: the loop ends when the model answers without calling tools (or the user stops it)
             # The user may have picked another model for this chat meanwhile: switch cleanly at the start of the next round.
             want = (store.get_conversation(cid) or {}).get("endpoint_id")
             new = get_endpoint(want) if want and want != ep.get("id") else None
-            if new and new.get("base_url") and new.get("model"):
+            if new and new.get("id") == want and new.get("base_url") and new.get("model"):   # get_endpoint falls back to the first endpoint for unknown ids
                 note = {"from": ep.get("name") or ep.get("model"), "to": new.get("name") or new.get("model")}
                 ep = await with_limits(new)
                 max_tokens = ep.get("max_output_tokens") or None
@@ -418,6 +431,7 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
             msgs = await prepare(history, ep, cid)
             text = reasoning = ""
             calls = []
+            thinking: dict[str, Any] = {}
             usage: dict[str, Any] = {}
             t_start = time.monotonic()
             t_first: float | None = None
@@ -435,16 +449,19 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
                 elif t == "tool_call":
                     calls.append({"id": ev["id"], "name": ev["name"], "args": ev["args"]})
                     await rs.emit({"type": "tool_call", "id": ev["id"], "name": ev["name"], "args": ev["args"]})
+                elif t == "thinking_blocks":
+                    thinking = {"endpoint": ev["endpoint"], "blocks": ev["blocks"]}
                 elif t == "usage":
                     usage = {k: v for k, v in ev.items() if k != "type"}
             usage = _finish_usage(usage, t_start, t_first, time.monotonic())
-            mid = store.add_message(cid, "assistant", {"text": text, "reasoning": reasoning, "tool_calls": calls, "usage": usage})
+            mid = store.add_message(cid, "assistant", {"text": text, "reasoning": reasoning, "tool_calls": calls, "usage": usage,
+                                                         **({"thinking": thinking} if thinking else {})})
             await rs.emit({"type": "assistant_end", "id": mid, "usage": usage})
             text = reasoning = ""
             pending_calls, calls = calls, []
             if not pending_calls:
                 return
-            for i, c in enumerate(pending_calls):
+            for c in pending_calls:
                 await _exec_tool(rs, ep, c)
     except asyncio.CancelledError:
         # Persist what we have so history stays coherent, then answer any dangling tool calls.
@@ -468,10 +485,14 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
         await rs.emit({"type": "error", "message": f"Internal error: {e}"})
     finally:
         rs.finished = True
-        if load_settings().get("memories_enabled", True):
-            store.set_mem_seen(cid, memories.snapshot())   # the model's own edits this turn are not "news" next turn
-        reviewer.schedule(cid, ep)
-        await rs.emit({"type": "done"})
+        try:
+            if store.get_conversation(cid):   # the chat may have been deleted while the run was stopping
+                if load_settings().get("memories_enabled", True):
+                    store.set_mem_seen(cid, memories.snapshot())   # the model's own edits this turn are not "news" next turn
+                reviewer.schedule(cid, ep)
+        finally:
+            await rs.emit({"type": "done"})
+            asyncio.get_running_loop().call_later(600, _expire, rs)   # late reconnects can still fetch the tail for a while
 
 
 class LoopHalt(Exception):
@@ -487,7 +508,7 @@ _WARN = [
 _HALT = (10, 15)
 
 
-def _loop_check(rs: "RunState", c: dict[str, Any], failed: bool) -> str | None:
+def _loop_check(rs: RunState, c: dict[str, Any], failed: bool) -> str | None:
     """Update loop counters for one finished tool call; returns warning text, raises LoopHalt when hopeless."""
     sig = c["name"] + json.dumps(c.get("args"), sort_keys=True, default=str)
     rs.recent = (rs.recent + [sig])[-12:]
@@ -503,7 +524,8 @@ def _loop_check(rs: "RunState", c: dict[str, Any], failed: bool) -> str | None:
 
 
 async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> None:
-    t = tools.REGISTRY.get(c["name"])
+    allowed = {s["name"] for s in tools.specs()}   # tools hidden by settings must not run even if the model remembers their names
+    t = tools.REGISTRY.get(c["name"]) if c["name"] in allowed else None
 
     async def progress(p: dict[str, Any]) -> None:
         await rs.emit({"type": "tool_progress", "id": c["id"], **p})
@@ -512,7 +534,7 @@ async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> Non
     t0 = time.time()
     try:
         if not t:
-            res = tools.err(f"Unknown tool '{c['name']}'. Available: {', '.join(tools.REGISTRY)}")
+            res = tools.err(f"Unknown tool '{c['name']}'. Available: {', '.join(sorted(allowed))}")
         elif "_raw" in c["args"]:
             res = tools.err("Your arguments were not valid JSON. Call the tool again with a valid JSON object.")
         else:

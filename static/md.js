@@ -1,19 +1,27 @@
 // Tiny, safe markdown renderer (escapes HTML first; supports the subset chat answers use).
 const esc = (s) => s.replace(/&/g, "&amp;").replace(/</g, "&lt;").replace(/>/g, "&gt;").replace(/"/g, "&quot;");
 
+const emphasis = (s) => s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>")
+  .replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
+
+// Finished HTML (code spans, links) is parked behind \u0000N\u0000 placeholders so later passes cannot rewrite it:
+// otherwise "**see https://x.y/z**" would put the closing ** inside the link's href.
 function inline(s) {
-  const codes = [];
-  s = s.replace(/`([^`\n]+)`/g, (_, c) => { codes.push(c); return `\u0000${codes.length - 1}\u0000`; });
+  const held = [];
+  const hold = (html) => `\u0000${held.push(html) - 1}\u0000`;
+  const link = (url, label) => hold(`<a href="${url}" target="_blank" rel="noopener">${label}</a>`);
+  s = s.replace(/`([^`\n]+)`/g, (_, c) => hold(`<code>${esc(c)}</code>`));
   s = esc(s);
-  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, '<a href="$2" target="_blank" rel="noopener">$1</a>');
-  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)]+)/g, '$1<a href="$2" target="_blank" rel="noopener">$2</a>');
-  s = s.replace(/\*\*([^*\n]+)\*\*/g, "<strong>$1</strong>").replace(/(^|[^*])\*([^*\n]+)\*/g, "$1<em>$2</em>");
-  s = s.replace(/~~([^~\n]+)~~/g, "<del>$1</del>");
-  return s.replace(/\u0000(\d+)\u0000/g, (_, i) => `<code>${esc(codes[+i])}</code>`);
+  s = s.replace(/\[([^\]]+)\]\((https?:\/\/[^\s)]+)\)/g, (_, label, url) => link(url, emphasis(label)));
+  s = s.replace(/(^|[\s(])(https?:\/\/[^\s<)\u0000]+?)(?=[*~.,;:!?]*(?:[\s<)\u0000]|$))/g, (_, pre, url) => pre + link(url, url));
+  s = emphasis(s);
+  let prev;
+  do { prev = s; s = s.replace(/\u0000(\d+)\u0000/g, (m, i) => held[+i] ?? ""); } while (s !== prev);   // labels may hold code spans
+  return s;
 }
 
 export function renderMarkdown(src) {
-  const lines = src.replace(/\r/g, "").split("\n");
+  const lines = String(src ?? "").replace(/[\r\u0000]/g, "").split("\n");   // NUL is reserved for inline()'s placeholders
   const out = [];
   let i = 0, para = [];
   const flush = () => { if (para.length) { out.push(`<p>${inline(para.join("\n")).replace(/\n/g, "<br>")}</p>`); para = []; } };

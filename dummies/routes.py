@@ -185,8 +185,9 @@ def register(routes: web.RouteTableDef) -> None:
     @routes.delete("/simple/api/conversations/{cid}")
     async def del_conv(request):
         cid = request.match_info["cid"]
-        await agent.cancel(cid)
+        await agent.cancel(cid)   # waits for the run to write its last messages
         store.delete_conversation(cid)
+        agent.forget(cid)
         return _json({"ok": True})
 
     def _endpoint(body, cid=None):
@@ -209,25 +210,18 @@ def register(routes: web.RouteTableDef) -> None:
         text = (body.get("text") or "").strip()
         if not text and not body.get("attachments"):
             return _json({"error": "empty message"}, 400)
+        ep = _endpoint(body, cid)   # validate everything before the edit below destroys history
         ef = body.get("edit_from")
         if ef:  # editing an earlier user message: drop it and everything after it, then send the new version
-            if not any(m["id"] == int(ef) and m["role"] == "user" for m in store.get_messages(cid)):
+            msgs = store.get_messages(cid)
+            if not str(ef).isdigit() or not any(m["id"] == int(ef) and m["role"] == "user" for m in msgs):
                 return _json({"error": "message to edit not found"}, 404)
             store.delete_messages_from(cid, int(ef))
-        ep = _endpoint(body, cid)
+            if any(m["id"] >= int(ef) and m["role"] in ("memory_update", "tools_update") for m in msgs):
+                # The removed notes told the model about memory/tool changes its frozen system prompt predates: rebuild the prompt.
+                store.clear_sys(cid)
         store.set_endpoint(cid, ep["id"])
         await agent.start_turn(cid, text, body.get("attachments") or [], ep)
-        return _json({"ok": True}, 202)
-
-    @routes.post("/simple/api/conversations/{cid}/regenerate")
-    async def regen(request):
-        cid = request.match_info["cid"]
-        if agent.is_running(cid):
-            return _json({"error": "busy"}, 409)
-        try:
-            await agent.start_regenerate(cid, _endpoint(await request.json() if request.can_read_body else {}, cid))
-        except ValueError as e:
-            return _json({"error": str(e)}, 400)
         return _json({"ok": True}, 202)
 
     @routes.post("/simple/api/conversations/{cid}/cancel")
@@ -281,7 +275,7 @@ def register(routes: web.RouteTableDef) -> None:
             if part.name != "file" or not part.filename:
                 continue
             data = await part.read(decode=False)
-            a = store.add_attachment(None, part.filename, bytes(data), part.headers.get("Content-Type"))
+            a = await asyncio.to_thread(store.add_attachment, None, part.filename, data, part.headers.get("Content-Type"))
             out.append({"id": a["id"], "name": a["name"], "kind": a["kind"], "size": a["size"],
                         "url": tools.media_url("att:" + a["id"])})
         return _json(out)

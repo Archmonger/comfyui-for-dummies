@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import contextlib
 import io
 import json
 import mimetypes
@@ -90,8 +91,10 @@ async def _run(*cmd: str, timeout: float = 120) -> tuple[int, bytes, bytes]:
     )
     try:
         out, err = await asyncio.wait_for(proc.communicate(), timeout)
-    except asyncio.TimeoutError:
-        proc.kill()
+    except BaseException:   # timeout or Stop: do not leave ffmpeg running
+        with contextlib.suppress(ProcessLookupError):
+            proc.kill()
+        await asyncio.shield(proc.wait())
         raise
     return proc.returncode or 0, out, err
 
@@ -143,7 +146,7 @@ async def sample_frames(
     meta = await probe(path)
     dur = float(meta.get("duration_s") or 0)
     if at:
-        times = [max(0.0, min(t, max(dur - 0.05, 0))) for t in at]
+        times = [max(0.0, min(float(t), max(dur - 0.05, 0))) for t in at[:32]]
     elif dur <= 0:
         times = [0.0]
     else:
@@ -232,7 +235,7 @@ async def _ffmpeg(*args: str, timeout: float = 1800) -> None:
 
 async def cut_video(src: str | Path, dest: str | Path, start: int, end: int, info: dict[str, Any]) -> None:
     """Write frames [start, end) of `src` to `dest`, keeping the matching audio."""
-    fc = f"[0:v]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS[v]"
+    fc = f"[0:v]trim=start_frame={start}:end_frame={end},setpts=PTS-STARTPTS,scale=trunc(iw/2)*2:trunc(ih/2)*2[v]"   # the encoder needs even sides
     maps = ["-map", "[v]"]
     if info["audio"]:
         fc += f";[0:a]atrim=start={start / info['fps']:.6f}:end={end / info['fps']:.6f},asetpts=PTS-STARTPTS[a]"

@@ -8,7 +8,6 @@ import json
 import re
 import shutil
 import socket
-import tempfile
 import time
 import urllib.parse
 import uuid
@@ -109,7 +108,7 @@ def ref_for_path(p: str | Path) -> str | None:
         if root in rp.parents:
             return f"{kind}:{rp.relative_to(root).as_posix()}"
     root = data_dir().resolve()
-    for sub_ in ("attachments", "tmp"):
+    for sub_ in ("attachments", "tmp", "frames"):
         if root / sub_ in rp.parents:
             return "data:" + rp.relative_to(root).as_posix()
     return None
@@ -128,10 +127,10 @@ def output_ref(f: dict[str, Any]) -> str:
 
 def allowed_roots() -> list[Path]:
     """The only places the assistant (and the media route) may read: ComfyUI input/output/temp plus our own
-    attachments/tmp. Never the data folder itself (settings.json holds API keys) and never the ComfyUI root."""
+    attachments/tmp/frames. Never the data folder itself (settings.json holds API keys) and never the ComfyUI root."""
     d = ops.comfy_dirs()
     return [d["input"].resolve(), d["output"].resolve(), d["temp"].resolve(),
-            (data_dir() / "attachments").resolve(), (data_dir() / "tmp").resolve()]
+            *((data_dir() / s).resolve() for s in ("attachments", "tmp", "frames"))]
 
 
 def resolve_ref(ref: str, conv_id: str | None = None) -> Path | None:
@@ -238,16 +237,35 @@ async def _download(url: str, max_bytes: int = 200 * 1024 * 1024) -> tuple[bytes
             return bytes(buf), r.headers.get("Content-Type", "")
 
 
+SCRATCH_DAYS = 30
+
+
+def scratch_dir(name: str) -> Path:
+    """data/<name> for throwaway files (URL downloads, video frames). Old files are pruned on first use after start;
+    chats older than that lose those thumbnails, which the UI and the prompt builder both tolerate."""
+    d = data_dir() / name
+    if name not in _pruned:
+        _pruned.add(name)
+        d.mkdir(parents=True, exist_ok=True)
+        cutoff = time.time() - SCRATCH_DAYS * 86400
+        for f in d.iterdir():
+            with contextlib.suppress(OSError):
+                if f.is_file() and f.stat().st_mtime < cutoff:
+                    f.unlink()
+    return d
+
+
+_pruned: set[str] = set()
+
+
 async def resolve_media_arg(ctx: ToolContext, ref: str, suffix: str = "") -> Path:
     if re.match(r"^https?://", ref):
         if not _setting("allow_url_downloads", True):
             raise PermissionError("Downloading content from URLs is disabled in Settings > Security.")
         data, ctype = await _download(ref)
         ext = Path(urllib.parse.urlparse(ref).path).suffix or suffix or (".jpg" if "image" in ctype else ".mp4")
-        tmp = data_dir() / "tmp"
-        tmp.mkdir(exist_ok=True)
-        p = tmp / f"{uuid.uuid4().hex[:10]}{ext}"
-        p.write_bytes(data)
+        p = scratch_dir("tmp") / f"{uuid.uuid4().hex[:10]}{ext}"
+        await asyncio.to_thread(p.write_bytes, data)
         return p
     p = resolve_ref(ref, ctx.conv_id)
     if not p or not p.exists():
@@ -294,7 +312,9 @@ async def t_delete_workflow(ctx, a):
         return err("Built-in templates cannot be deleted.")
     clean = ops.safe_wf_name(name)
     root = ops.user_workflows_dir().resolve()
-    cands = [ops.our_workflows_dir() / f"{clean}.api.json", root / f"{clean}.json"]
+    ours = ops.our_workflows_dir()
+    cands = [ours / f"{clean}.api.json", ours / f"{clean}.api.json.bak", ours / f"{clean}.meta.json",
+             root / f"{clean}.json", root / "ForDummies" / f"{clean}.json"]
     gone = []
     for p in cands:
         rp = p.resolve()
@@ -428,8 +448,6 @@ async def t_run_workflow(ctx, a):
         await ctx.progress({"stage": "queued", "workflow": wf_name})
         res = await ops.run_graph(graph, on_progress=lambda p: ctx.progress({**p, "workflow": wf_name}),
                                   timeout=float(a.get("timeout_s") or 3600), ui_workflow=ui)
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(str(e))
     lines = [f"Workflow '{wf_name}' finished in {res['seconds']}s."] + [f"Applied: {n}" for n in notes]
@@ -491,7 +509,7 @@ async def t_get_node_info(ctx, a):
         lines.append(f"  {'*' if req else ' '} {name}: {d} {extra if extra else ''}".rstrip() + cond)
     outs = n.get("output", [])
     names = n.get("output_name", outs)
-    lines.append("  outputs: " + ", ".join(f"[{i}] {names[i]}:{o if isinstance(o, str) else 'COMBO'}" for i, o in enumerate(outs)))
+    lines.append("  outputs: " + ", ".join(f"[{i}] {names[i] if i < len(names) else o}:{o if isinstance(o, str) else 'COMBO'}" for i, o in enumerate(outs)))
     lines.append("  (* = required; inputs of type like MODEL/LATENT/IMAGE must be linked as [\"node_id\", slot])")
     if dotted:
         lines.append("  (names containing dots are literal input keys: write them exactly like that in the node's inputs, "
@@ -507,7 +525,7 @@ async def t_list_models(ctx, a):
     try:
         if not a.get("folder"):
             return ToolResult(", ".join(await ops.get_json("/models")))
-        files = await ops.get_json(f"/models/{urllib.parse.quote(a['folder'])}")
+        files = await ops.get_json(f"/models/{urllib.parse.quote(a['folder'], safe='')}")
     except Exception as e:
         return err(f"Could not list models: {e}")
     q = (a.get("search") or "").lower()
@@ -612,7 +630,8 @@ async def t_list_files(ctx, a):
     if not p.is_dir():
         return err(f"Not a directory: {p}")
     entries = sorted(p.iterdir(), key=lambda x: (not x.is_dir(), x.name.lower()))
-    lines = [f"{'[dir] ' if e.is_dir() else ''}{e.name}" + ("" if e.is_dir() else f"  ({e.stat().st_size} bytes)") for e in entries[:300]]
+    lines = [f"{'[dir] ' if e.is_dir() else ''}{e.name}" + ("" if e.is_dir() else f"  ({e.stat().st_size} bytes)" if e.exists() else "  (broken link)")
+             for e in entries[:300]]
     return ToolResult(f"{p}\n" + "\n".join(lines))
 
 
@@ -629,10 +648,17 @@ async def t_copy_to_input(ctx, a):
         return ToolResult(f"Already in the input folder. Use input filename '{p.resolve().relative_to(dest_dir.resolve()).as_posix()}'.")
     name = store.safe_name(a.get("filename") or p.name)
     dest = dest_dir / name
-    if dest.exists() and dest.read_bytes() != p.read_bytes():
-        dest = dest_dir / f"{uuid.uuid4().hex[:6]}_{name}"
-    if not dest.exists():
-        shutil.copyfile(p, dest)
+    def copy() -> Path:
+        import filecmp
+
+        d = dest
+        if d.exists() and not filecmp.cmp(d, p, shallow=False):
+            d = dest_dir / f"{uuid.uuid4().hex[:6]}_{name}"
+        if not d.exists():
+            shutil.copyfile(p, d)
+        return d
+
+    dest = await asyncio.to_thread(copy)
     return ToolResult(f"Copied to the input folder. Use input filename '{dest.name}' in LoadImage/LoadVideo/LoadAudio nodes ({dest.stat().st_size} bytes).")
 
 
@@ -643,11 +669,15 @@ async def t_read_file(ctx, a):
         p = await resolve_media_arg(ctx, a["path"])
     except Exception as e:
         return err(str(e))
-    data = p.read_bytes()
-    if b"\x00" in data[:4096]:
-        return err(f"{p.name} looks binary ({len(data)} bytes). Use view_image/view_video for media.")
-    text = data.decode("utf-8", "replace")
-    off, lim = int(a.get("offset") or 0), int(a.get("limit") or MAX_TEXT)
+    size = p.stat().st_size
+    with open(p, "rb") as f:
+        binary = b"\x00" in f.read(4096)
+    if binary:
+        return err(f"{p.name} looks binary ({size} bytes). Use view_image/view_video for media.")
+    if size > 50_000_000:
+        return err(f"{p.name} is too large to read ({size} bytes).")
+    text = (await asyncio.to_thread(p.read_bytes)).decode("utf-8", "replace")
+    off, lim = max(0, int(a.get("offset") or 0)), max(1, min(int(a.get("limit") or MAX_TEXT), 4 * MAX_TEXT))
     chunk = text[off: off + lim]
     tail = f"\n… [{len(text) - off - lim} more chars; call again with offset={off + lim}]" if off + lim < len(text) else ""
     return ToolResult(chunk + tail)
@@ -728,12 +758,13 @@ async def t_view_video(ctx, a):
         frames = await media.sample_frames(p, max_frames=int(a.get("max_frames") or 8), at=a.get("at"), max_edge=edge, quality=qual, crop=crop)
     except Exception as e:
         return err(f"Could not extract frames: {e}")
-    fdir = data_dir() / "frames"
-    fdir.mkdir(exist_ok=True)
+    if not frames:
+        return err("No frames could be extracted (are the requested times inside the video?).")
+    fdir = scratch_dir("frames")
     attach, labels = [], []
     import base64
 
-    for mime, b64, t in frames:
+    for _mime, b64, t in frames:
         fp = fdir / f"{uuid.uuid4().hex[:10]}.jpg"
         fp.write_bytes(base64.b64decode(b64))
         attach.append({"kind": "image", "path": str(fp), "label": f"t={t:.1f}s", "max_edge": edge, "quality": max(qual, 90)})
@@ -778,7 +809,7 @@ def _save_image(im, src: Path, filename: str | None, suffix: str, quality: Any =
         bg = Image.new("RGB", im.size, "white")
         bg.paste(im, mask=im.getchannel("A"))
         im = bg
-    dest = _edit_dest(Path(filename).stem if filename else f"{src.stem}_{suffix}", ext)
+    dest = _edit_dest(filename or f"{src.stem}_{suffix}", ext)
     kw = {"quality": media.clamp_quality(quality, 95)} if _IMG_FMT[ext] in ("JPEG", "WEBP") else {}
     im.save(dest, _IMG_FMT[ext], **kw)
     return dest
@@ -795,8 +826,6 @@ async def _image_edit(ctx: ToolContext, a: dict[str, Any], suffix: str, fn, what
             return im.size, out.size, note, _save_image(out, p, a.get("filename"), suffix, a.get("quality"))
 
         before, after, note, dest = await asyncio.to_thread(work)
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not {what} the image: {e}")
     return _image_result(dest, f"{note} {p.name} ({before[0]}x{before[1]}) -> {after[0]}x{after[1]}:")
@@ -962,6 +991,9 @@ async def t_join_images(ctx, a):
             ims = [_load_image(p) for p in srcs]
             horiz, gap = (a.get("direction") or "horizontal") != "vertical", max(0, int(a.get("gap") or 0))
             w0, h0 = ims[0].size
+            long_ = sum(round(im.size[0] * h0 / im.size[1]) if horiz else round(im.size[1] * w0 / im.size[0]) for im in ims) + gap * (len(ims) - 1)
+            if max(long_, w0, h0) > _MAX_SIDE:   # checked before any resizing allocates the pixels
+                raise ValueError(f"the result would be {long_ if horiz else w0}x{h0 if horiz else long_}; the limit is {_MAX_SIDE}px per side. Resize the images first.")
             ims = [im if (im.size[1] == h0 if horiz else im.size[0] == w0) else
                    im.resize((max(1, round(im.size[0] * h0 / im.size[1])), h0) if horiz else (w0, max(1, round(im.size[1] * w0 / im.size[0]))), Image.LANCZOS)
                    for im in ims]
@@ -970,8 +1002,6 @@ async def t_join_images(ctx, a):
             alpha = alpha or col[3] < 255
             long_ = sum(im.size[0 if horiz else 1] for im in ims) + gap * (len(ims) - 1)
             size = (long_, h0) if horiz else (w0, long_)
-            if max(size) > _MAX_SIDE:
-                raise ValueError(f"the result would be {size[0]}x{size[1]}; the limit is {_MAX_SIDE}px per side. Resize the images first.")
             out, pos = Image.new("RGBA" if alpha else "RGB", size, col if alpha else col[:3]), 0
             for im in ims:
                 out.paste(im.convert(out.mode), (pos, 0) if horiz else (0, pos))
@@ -979,8 +1009,6 @@ async def t_join_images(ctx, a):
             return out.size, _save_image(out, srcs[0], a.get("filename"), "joined", a.get("quality"))
 
         size, dest = await asyncio.to_thread(work)
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not join the images: {e}")
     return _image_result(dest, f"Joined {len(srcs)} images into {size[0]}x{size[1]}:")
@@ -996,7 +1024,7 @@ async def t_convert_image(ctx, a):
     fmt = "jpg" if fmt == "jpeg" else fmt
     if fmt not in ("png", "jpg", "webp"):
         return err("format must be png, jpg or webp.")
-    stem = Path(a["filename"]).stem if a.get("filename") else Path((a.get("path") or "image").split(":")[-1]).stem
+    stem = _stem(a.get("filename") or Path((a.get("path") or "image").split(":")[-1]).name)
     return await _image_edit(ctx, {**a, "filename": f"{stem}.{fmt}"}, "converted", lambda im: (im, f"Converted to {fmt}."), "convert")
 
 
@@ -1004,11 +1032,19 @@ async def t_convert_image(ctx, a):
 _SRC = {"type": "string", "description": "Video to edit: an output ref like 'output:clip.mp4', an attachment name, or a path."}
 
 
+_MEDIA_EXT = {".mp4", ".webm", ".mov", ".mkv", ".avi", ".gif", ".png", ".jpg", ".jpeg", ".webp", ".bmp", *media.AUDIO_CODECS}
+
+
+def _stem(name: str) -> str:
+    """The name without a media extension. Other dots stay: 'wan2.2_00001_' is a complete name, not 'wan2' + '.2_00001_'."""
+    return Path(name).stem if Path(name).suffix.lower() in _MEDIA_EXT else Path(name).name
+
+
 def _edit_dest(name: str, ext: str = ".mp4") -> Path:
     """A fresh path in ComfyUI's output/edits folder (never overwrites)."""
     d = ops.comfy_dirs()["output"] / "edits"
     d.mkdir(parents=True, exist_ok=True)
-    stem = store.safe_name(Path(name).stem)[:80] or "video"
+    stem = store.safe_name(_stem(name))[:80] or "video"
     p, n = d / f"{stem}{ext}", 1
     while p.exists():
         n += 1
@@ -1065,15 +1101,13 @@ async def t_split_video(ctx, a):
         if pts[0] <= 0 or pts[-1] >= info["frames"]:
             return err(f"Split points must be between 1 and {info['frames'] - 1}: the video has {_vdesc(info)}.")
         bounds = [0] + pts + [info["frames"]]
-        base, out = a.get("filename") or p.stem, []
+        base, out = _stem(a.get("filename") or p.name), []
         for i in range(len(bounds) - 1):
             await ctx.progress({"stage": "running", "title": f"Writing part {i + 1} of {len(bounds) - 1}"})
-            dest = _edit_dest(f"{Path(base).stem}_part{i + 1}")
+            dest = _edit_dest(f"{base}_part{i + 1}")
             await media.cut_video(p, dest, bounds[i], bounds[i + 1], info)
             out.append(dest)
         return await _edited(out, f"Split {p.name} ({_vdesc(info)}) into {len(out)} parts at frame(s) {', '.join(map(str, pts))}:")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not split the video: {e}")
 
@@ -1095,8 +1129,6 @@ async def t_trim_video(ctx, a):
         dest = _edit_dest(a.get("filename") or f"{p.stem}_trim")
         await media.cut_video(p, dest, start, end, info)
         return await _edited([dest], f"Kept frames {start}-{end - 1} of {p.name} ({_vdesc(info)}):")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not trim the video: {e}")
 
@@ -1122,8 +1154,6 @@ async def t_join_videos(ctx, a):
         if mixed:
             note += " Clips differed in size or frame rate and were fitted to the first clip."
         return await _edited([dest], f"Joined {len(srcs)} videos ({sum(i['frames'] for i in infos)} source frames).{note}")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not join the videos: {e}")
 
@@ -1148,8 +1178,6 @@ async def t_extract_video_frame(ctx, a):
         res = await _edited([dest], f"Saved frame {n} of {p.name} ({_vdesc(info)}):")
         res.attach = [{"kind": "image", "path": str(dest)}]
         return res
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not extract the frame: {e}")
 
@@ -1175,8 +1203,7 @@ def _audio_dest(src: Path, filename: Any, default_stem: str, fmt: Any = None) ->
         if fmt:
             raise ValueError(f"unsupported format {fmt!r}; use one of {', '.join(e[1:] for e in media.AUDIO_CODECS)}")
         ext = src.suffix.lower() if src.suffix.lower() in media.AUDIO_CODECS else ".wav"
-    stem = Path(name).stem if Path(name).suffix.lower() in media.AUDIO_CODECS or Path(name).suffix.lower() == src.suffix.lower() else name
-    return _edit_dest(stem, ext)
+    return _edit_dest(name, ext)
 
 
 def _num(a: dict[str, Any], key: str, default: float = 0.0) -> float:
@@ -1198,8 +1225,6 @@ async def t_trim_audio(ctx, a):
         dest = _audio_dest(p, a.get("filename"), f"{p.stem}_trim")
         await media.cut_audio(p, dest, start, end)
         return await _edited([dest], f"Kept {start:g}s-{end:g}s of {p.name} ({_adesc(info)}):")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not trim the audio: {e}")
 
@@ -1224,8 +1249,6 @@ async def t_split_audio(ctx, a):
             await media.cut_audio(p, dest, bounds[i], bounds[i + 1])
             out.append(dest)
         return await _edited(out, f"Split {p.name} ({_adesc(info)}) into {len(out)} parts at {', '.join(f'{x:g}s' for x in pts)}:")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not split the audio: {e}")
 
@@ -1248,8 +1271,6 @@ async def t_join_audio(ctx, a):
         dest = _audio_dest(srcs[0], a.get("filename"), f"{srcs[0].stem}_joined")
         await media.concat_audio(srcs, dest, infos, gap)
         return await _edited([dest], f"Joined {len(srcs)} audio files" + (f" with {gap:g}s of silence between them" if gap else "") + ":")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not join the audio: {e}")
 
@@ -1277,8 +1298,6 @@ async def t_mix_audio(ctx, a):
         dest = _audio_dest(srcs[0], a.get("filename"), f"{srcs[0].stem}_mix")
         await media.mix_audio(srcs, dest, infos, vols, offs, length)
         return await _edited([dest], f"Mixed {len(srcs)} tracks (volumes {', '.join(f'{v:+g} dB' for v in vols)}; starts {', '.join(f'{o:g}s' for o in offs)}):")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not mix the audio: {e}")
 
@@ -1305,8 +1324,6 @@ async def t_adjust_audio(ctx, a):
         await media.adjust_audio(p, dest, info, volume_db=vol, normalize=norm, speed=speed, fade_in=fi, fade_out=fo)
         did = [f"speed x{speed:g}"] * (speed != 1.0) + ["normalized loudness"] * norm + [f"volume {vol:+g} dB"] * bool(vol) + [f"{fi:g}s fade in"] * bool(fi) + [f"{fo:g}s fade out"] * bool(fo)
         return await _edited([dest], f"Adjusted {p.name} ({_adesc(info)}): {', '.join(did)}.")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not adjust the audio: {e}")
 
@@ -1320,8 +1337,6 @@ async def t_convert_audio(ctx, a):
         dest = _audio_dest(p, Path(str(a.get("filename") or p.stem)).stem, p.stem, a.get("format"))
         await media.audio_graph([p], dest, "[0:a]anull[a]")
         return await _edited([dest], f"Saved the audio of {p.name} ({_adesc(info)}) as {dest.suffix[1:]}:")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not convert the audio: {e}")
 
@@ -1346,8 +1361,6 @@ async def t_set_video_audio(ctx, a):
         await media.set_video_audio(p, dest, info, ap, mix=mix, volume_db=max(-60.0, min(_num(a, "volume_db"), 30.0)))
         head = "Removed the sound from" if not ap else f"Mixed {ap.name} into" if mix and info["audio"] else f"Set {ap.name} as the sound of"
         return await _edited([dest], f"{head} {p.name}:")
-    except asyncio.CancelledError:
-        raise
     except Exception as e:
         return err(f"Could not change the video's audio: {e}")
 
@@ -1364,13 +1377,20 @@ async def t_fetch_url(ctx, a):
                     return err(f"HTTP {r.status}")
                 if any(x in ctype for x in ("image/", "video/", "audio/", "octet-stream", "zip")):
                     return ToolResult(f"Binary content ({ctype}). Use view_image/view_video with this URL, or download_url to save it.")
-                raw = await r.content.read(6_000_000)
-                text = raw.decode(r.get_encoding() or "utf-8", "replace")
+                raw = bytearray()
+                async for chunk in r.content.iter_chunked(1 << 16):   # read() alone returns only what has arrived so far
+                    raw += chunk
+                    if len(raw) >= 6_000_000:
+                        break
+                try:
+                    text = raw.decode(r.charset or "utf-8", "replace")
+                except LookupError:   # unknown charset name
+                    text = raw.decode("utf-8", "replace")
     except Exception as e:
         return err(f"Fetch failed: {e}")
     if "html" in ctype:
         text = html_to_text(text)
-    off, lim = int(a.get("offset") or 0), int(a.get("max_chars") or MAX_TEXT)
+    off, lim = max(0, int(a.get("offset") or 0)), max(1, min(int(a.get("max_chars") or MAX_TEXT), 4 * MAX_TEXT))
     out = text[off: off + lim]
     if off + lim < len(text):
         out += f"\n… [{len(text) - off - lim} more chars; call again with offset={off + lim}]"
@@ -1389,7 +1409,7 @@ async def t_download_url(ctx, a):
     name = a.get("filename") or Path(urllib.parse.urlparse(a["url"]).path).name or "download"
     if not Path(name).suffix:
         name += ".png" if "png" in ctype else ".jpg" if "image" in ctype else ".mp4" if "video" in ctype else ""
-    att = store.add_attachment(ctx.conv_id, name, data, ctype)
+    att = await asyncio.to_thread(store.add_attachment, ctx.conv_id, name, data, ctype)
     return ToolResult(f"Saved. Use input filename '{att['comfy_name'] or att['name']}' in LoadImage/LoadVideo nodes ({len(data)} bytes).")
 
 
@@ -1484,8 +1504,9 @@ async def t_hf_download(ctx, a):
                             await ctx.progress({"stage": "running", "title": f"downloading {name}", "value": done // (1 << 20), "max": max(total // (1 << 20), 1)})
         tmp.replace(dest)
     except Exception as e:
-        tmp.unlink(missing_ok=True)
         return err(f"Download failed: {e}")
+    finally:
+        tmp.unlink(missing_ok=True)   # also on Stop; after a successful rename there is nothing left to remove
     return ToolResult(f"Saved {folder}/{name} ({dest.stat().st_size / 1e6:.1f} MB). Use '{name}' in the matching loader node (refresh node definitions if it is not listed).")
 
 
@@ -1708,14 +1729,17 @@ async def t_web_search(ctx, a):
                 html = await r.text()
     except Exception as e:
         return err(f"Search failed: {e}")
+    import html as _h
+
     results = []
-    for m in re.finditer(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>.*?(?:<a[^>]*class="result__snippet"[^>]*>(.*?)</a>)?', html, re.S):
-        href, title, snip = m.group(1), re.sub(r"<[^>]+>", "", m.group(2)), re.sub(r"<[^>]+>", "", m.group(3) or "")
+    links = list(re.finditer(r'<a[^>]*class="result__a"[^>]*href="([^"]+)"[^>]*>(.*?)</a>', html, re.S))
+    for i, m in enumerate(links):
+        between = html[m.end(): links[i + 1].start() if i + 1 < len(links) else len(html)]   # the snippet sits between two titles
+        sm = re.search(r'class="result__snippet"[^>]*>(.*?)</a>', between, re.S)
+        href, title, snip = _h.unescape(m.group(1)), re.sub(r"<[^>]+>", "", m.group(2)), re.sub(r"<[^>]+>", "", sm.group(1) if sm else "")
         q = urllib.parse.parse_qs(urllib.parse.urlparse(href).query)
         if "uddg" in q:
             href = q["uddg"][0]
-        import html as _h
-
         results.append(f"{_h.unescape(title).strip()}\n  {href}\n  {_h.unescape(snip).strip()}")
         if len(results) >= int(a.get("max_results") or 8):
             break

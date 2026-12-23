@@ -1,6 +1,6 @@
 """Live end-to-end driver: python tests/e2e.py <comfy_base> "<prompt>" [attachment ...]
 Configures a b-line endpoint if none exists, sends a message, and prints the event stream."""
-import json, sys, time, urllib.request, mimetypes, uuid
+import json, sys, urllib.request, mimetypes, uuid
 
 BASE = sys.argv[1].rstrip("/"); PROMPT = sys.argv[2]; FILES = sys.argv[3:]
 import os

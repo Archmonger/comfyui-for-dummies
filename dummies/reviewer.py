@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import re
 import time
 from typing import Any
 
@@ -13,6 +12,7 @@ DEFAULT_IDLE_SECONDS = 60
 MEMORY_TOOLS = ("add_memory", "edit_memory", "remove_memory", "list_memories", "search_memories", "get_memory")
 _timers: dict[str, asyncio.TimerHandle] = {}
 _reviewed: dict[str, int] = {}   # conv_id -> last message id already reviewed
+_tasks: set[asyncio.Task] = set()   # keeps running reviews referenced
 
 SYSTEM = (
     "You review a finished chat between a user and an AI assistant that builds and runs ComfyUI image/video workflows. "
@@ -44,6 +44,25 @@ def cancel(conv_id: str) -> None:
         h.cancel()
 
 
+def forget(conv_id: str) -> None:
+    """Drop state of a deleted chat."""
+    cancel(conv_id)
+    _reviewed.pop(conv_id, None)
+
+
+async def _review_quiet(conv_id: str, ep: dict[str, Any]) -> None:
+    try:
+        await review(conv_id, ep)
+    except Exception as e:   # background work: never leave an unretrieved task exception
+        print(f"[for-dummies] memory review of {conv_id} failed: {type(e).__name__}: {e}")
+
+
+def _start(conv_id: str, ep: dict[str, Any]) -> None:
+    t = asyncio.ensure_future(_review_quiet(conv_id, ep))
+    _tasks.add(t)
+    t.add_done_callback(_tasks.discard)
+
+
 def schedule(conv_id: str, ep: dict[str, Any], delay: float | None = None) -> None:
     """(Re)start the idle countdown for a conversation."""
     cancel(conv_id)
@@ -52,8 +71,7 @@ def schedule(conv_id: str, ep: dict[str, Any], delay: float | None = None) -> No
         return
     if delay is None:
         delay = max(5, int(s.get("memory_review_idle") or DEFAULT_IDLE_SECONDS))
-    loop = asyncio.get_running_loop()
-    _timers[conv_id] = loop.call_later(delay, lambda: loop.create_task(review(conv_id, ep)))
+    _timers[conv_id] = asyncio.get_running_loop().call_later(delay, _start, conv_id, ep)
 
 
 def _transcript(cid: str) -> tuple[str, int]:
@@ -138,7 +156,7 @@ async def review(conv_id: str, ep: dict[str, Any]) -> list[str]:
                         res = await t.handler(ctx, c["args"])
                         if not res.is_error:
                             log.append(f"{c['name']}: {c['args']}")
-                    except Exception as e:  # noqa: BLE001
+                    except Exception as e:
                         res = tools.err(str(e))
                 msgs.append({"role": "tool", "id": c["id"], "name": c["name"], "text": res.text, "parts": []})
                 step["calls"].append({"name": c["name"], "args": c["args"], "result": res.text, "is_error": res.is_error})

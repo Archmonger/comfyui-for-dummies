@@ -25,7 +25,7 @@ def transcript(cid: str) -> list[dict[str, Any]]:
     return out
 
 
-def message_text(m: dict[str, Any], include_calls: bool = True) -> str:
+def message_text(m: dict[str, Any]) -> str:
     """Plain searchable text of one message."""
     r = m["role"]
     t = (m.get("text") or "").strip()
@@ -34,7 +34,7 @@ def message_text(m: dict[str, Any], include_calls: bool = True) -> str:
         return t + (f"\n[attachments: {names}]" if names else "")
     if r == "assistant":
         calls = ""
-        if include_calls and m.get("tool_calls"):
+        if m.get("tool_calls"):
             calls = "\n" + "\n".join(f"[tool call] {c['name']}({json.dumps(c.get('args'), ensure_ascii=False)})" for c in m["tool_calls"])
         return t + calls
     return f"[{m.get('name') or 'tool'}{' error' if m.get('is_error') else ''}] {t}"
@@ -52,11 +52,7 @@ def resolve_id(conversation_id: str) -> str | None:
 
 
 def list_recent(limit: int) -> list[dict[str, Any]]:
-    out = []
-    for c in store.list_conversations()[: max(1, limit)]:
-        n = sum(1 for m in store.get_messages(c["id"]) if m["role"] in ROLES)
-        out.append({**c, "messages": n})
-    return out
+    return [{**c, "messages": store.count_messages(c["id"], ROLES)} for c in store.list_conversations()[: max(1, limit)]]
 
 
 def _matches(text: str, query: str, words: list[str]) -> tuple[float, list[int]]:

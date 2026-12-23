@@ -31,13 +31,14 @@ def monitor_pools() -> tuple[str, list[tuple[str, float, float]]]:
             st = getattr(mod, attr, None)
             if not isinstance(st, dict):
                 continue
-            if st.get("last_update") and time.time() - float(st["last_update"]) > 120:
+            lu = st.get("last_update")
+            if isinstance(lu, (int, float)) and lu and time.time() - lu > 120:
                 continue   # the monitor stopped updating
             if isinstance(st.get("gpus"), list) and st["gpus"] and isinstance(st["gpus"][0], dict):
                 st = st["gpus"][0]
             pools = []
             for k, total in st.items():
-                if not k.endswith("_total") or isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
+                if not isinstance(k, str) or not k.endswith("_total") or isinstance(total, bool) or not isinstance(total, (int, float)) or total <= 0:
                     continue
                 used = st.get(k[:-6] + "_used")
                 if isinstance(used, (int, float)) and not isinstance(used, bool):
@@ -79,7 +80,10 @@ def _clean(name: str) -> str:
 
 def prompt_block() -> str:
     core = core_stats()
-    mon_name, pools = monitor_pools()
+    try:
+        mon_name, pools = monitor_pools()
+    except Exception:   # it reads other extensions' private data: never let that break a chat
+        mon_name, pools = "", []
     if not core and not pools:
         return ""
     gpus = [d for d in (core or {}).get("devices", []) if d["type"] != "cpu"]

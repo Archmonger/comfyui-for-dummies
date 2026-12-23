@@ -87,9 +87,14 @@ def search(query: str, limit: int = 10) -> list[tuple[float, dict[str, Any]]]:
     return out[: max(1, limit)]
 
 
+def _norm(mid: str) -> str:
+    """Ids are shown as [a1b2c3]; accept them with or without the brackets."""
+    return (mid or "").strip().strip("[]")
+
+
 def get(mid: str) -> dict[str, Any] | None:
     for m in list_memories():
-        if m["id"] == mid.strip().strip("[]"):
+        if m["id"] == _norm(mid):
             return m
     return None
 
@@ -109,7 +114,7 @@ def edit(mid: str, text: str) -> bool:
     with _lock:
         items = _load()
         for m in items:
-            if m["id"] == mid:
+            if m["id"] == _norm(mid):
                 m["text"] = check(text)
                 m["modified"] = time.time()
                 _save(items)
@@ -120,7 +125,7 @@ def edit(mid: str, text: str) -> bool:
 def remove(mid: str) -> bool:
     with _lock:
         items = _load()
-        new = [m for m in items if m["id"] != mid]
+        new = [m for m in items if m["id"] != _norm(mid)]
         if len(new) == len(items):
             return False
         _save(new)

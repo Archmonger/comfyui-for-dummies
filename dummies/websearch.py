@@ -1,12 +1,12 @@
 """Web image search (DuckDuckGo, Bing fallback) and reverse image search (TinEye)."""
 from __future__ import annotations
 
+import asyncio
 import base64
 import html as _html
 import json
 import re
 import time
-import urllib.parse
 from typing import Any
 
 import aiohttp
@@ -33,8 +33,8 @@ async def _ddg_images(s: aiohttp.ClientSession, query: str, offset: int) -> list
         text = await r.text()
     try:
         data = json.loads(text)
-    except ValueError:
-        raise SearchError("DuckDuckGo returned a non-JSON response")
+    except ValueError as e:
+        raise SearchError("DuckDuckGo returned a non-JSON response") from e
     if "results" not in data:
         raise SearchError("DuckDuckGo requested a bot challenge")
     return [{"title": x.get("title", ""), "image": x.get("image", ""), "thumbnail": x.get("thumbnail", ""),
@@ -68,24 +68,24 @@ async def image_search(query: str, results: int = 5, next_: int = 0) -> tuple[li
     next_ = max(0, int(next_))
     key = ("img", query.strip().lower())
     now = time.time()
+    for k in [k for k, v in _cache.items() if now - v[0] >= _CACHE_TTL]:
+        del _cache[k]
     hit = _cache.get(key)
-    items, exhausted, provider = (hit[1], hit[2], "cache") if hit and now - hit[0] < _CACHE_TTL else ([], False, "")
-    if not (hit and now - hit[0] < _CACHE_TTL):
-        items = []
+    items, exhausted, provider = (list(hit[1]), hit[2], "cache") if hit else ([], False, "")
     seen = {x["image"] for x in items}
     async with aiohttp.ClientSession(headers={"User-Agent": UA, "Accept-Language": "en-US,en;q=0.9"}, timeout=TIMEOUT) as s:
         while len(items) < next_ + results and not exhausted:
             batch, prov = [], ""
             try:
                 batch, prov = await _ddg_images(s, query, len(items)), "DuckDuckGo"
-            except (SearchError, aiohttp.ClientError):
+            except (SearchError, aiohttp.ClientError, asyncio.TimeoutError):
                 pass
             if not batch:
                 try:
                     batch, prov = await _bing_images(s, query, len(items)), "Bing (DuckDuckGo unavailable)"
-                except aiohttp.ClientError as e:
+                except (aiohttp.ClientError, asyncio.TimeoutError) as e:
                     if not items:
-                        raise SearchError(f"image search failed: {e}")
+                        raise SearchError(f"image search failed: {type(e).__name__}: {e}") from e
             new = [x for x in batch if x["image"] not in seen]
             seen.update(x["image"] for x in new)
             if not new:
@@ -93,7 +93,8 @@ async def image_search(query: str, results: int = 5, next_: int = 0) -> tuple[li
                 break
             items += new
             provider = provider if provider not in ("", "cache") else prov
-    _cache[key] = (now, items, exhausted)
+    if items:   # an empty answer is usually a block or outage: do not remember it as "no results"
+        _cache[key] = (hit[0] if hit else now, items, exhausted)
     page = items[next_: next_ + results]
     more = next_ + results < len(items) or not exhausted
     return page, (next_ + len(page) if more and page else None), provider or "cache"
@@ -117,6 +118,13 @@ def _parse_tineye(data: dict[str, Any]) -> list[dict[str, Any]]:
 async def reverse_image_search(content: str, kind: str, page: int = 1) -> tuple[list[dict[str, Any]], int | None]:
     """content = image URL or base64 / data-URL image. kind = 'URL' | 'StringEncodedImage'. Returns (matches, next_page)."""
     headers = {"User-Agent": UA, "Accept": "application/json, text/plain, */*", "Referer": TINEYE + "/", "Accept-Language": "en-US,en;q=0.9"}
+    try:
+        return await _tineye(content, kind, page, headers)
+    except (aiohttp.ClientError, asyncio.TimeoutError) as e:
+        raise SearchError(f"TinEye could not be reached: {type(e).__name__}: {e}") from e
+
+
+async def _tineye(content: str, kind: str, page: int, headers: dict[str, str]) -> tuple[list[dict[str, Any]], int | None]:
     async with aiohttp.ClientSession(headers=headers, timeout=TIMEOUT) as s:
         params: dict[str, str] = {"page": str(max(1, page)), "sort": "score", "order": "desc"}
         if kind.lower() == "url":
@@ -125,8 +133,8 @@ async def reverse_image_search(content: str, kind: str, page: int = 1) -> tuple[
             raw = content.split(",", 1)[1] if content.startswith("data:") else content
             try:
                 blob = base64.b64decode(raw, validate=False)
-            except Exception:
-                raise SearchError("content is not valid base64")
+            except Exception as e:
+                raise SearchError("content is not valid base64") from e
             form = aiohttp.FormData()
             form.add_field("image", blob, filename="image.jpg", content_type="image/jpeg")
             async with s.post(TINEYE + "/search", data=form, allow_redirects=True) as r:
@@ -143,8 +151,8 @@ async def reverse_image_search(content: str, kind: str, page: int = 1) -> tuple[
                 raise SearchError(f"TinEye returned HTTP {r.status}")
             try:
                 data = await r.json(content_type=None)
-            except ValueError:
-                raise SearchError("TinEye returned an unexpected response")
+            except ValueError as e:
+                raise SearchError("TinEye returned an unexpected response") from e
     matches = _parse_tineye(data)
     total_pages = int(data.get("pages") or data.get("total_pages") or 0)
     return matches, (page + 1 if page < total_pages else None)

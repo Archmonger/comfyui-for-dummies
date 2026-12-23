@@ -2,7 +2,6 @@
 from __future__ import annotations
 
 import asyncio
-import copy
 import json
 import os
 import re
@@ -233,9 +232,8 @@ def ui_to_api(ui: dict[str, Any], info: dict[str, Any]) -> Graph:
             continue
         inputs: dict[str, Any] = {}
         linked = {i["name"]: i for i in n.get("inputs", []) if i.get("link") is not None}
-        wv = list(n.get("widgets_values") or [])
-        if isinstance(n.get("widgets_values"), dict):
-            wv = []
+        named = n["widgets_values"] if isinstance(n.get("widgets_values"), dict) else {}   # some nodes store values by input name
+        wv = [] if named else list(n.get("widgets_values") or [])
         wi = 0
         for name, typ, opts, _req in input_specs(info, t):
             if name in linked:
@@ -253,7 +251,9 @@ def ui_to_api(ui: dict[str, Any], info: dict[str, Any]) -> Graph:
                         wi += 1
                 continue
             if is_widget(typ, opts):
-                if wi < len(wv):
+                if name in named:
+                    inputs[name] = named[name]
+                elif wi < len(wv):
                     inputs[name] = wv[wi]
                 wi += 1
                 if has_control_widget(name, typ, opts):
@@ -395,6 +395,9 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
             problems.append(f"Node {nid}: unknown node type '{ct}' (use search_nodes to find the right name).")
             continue
         given = node.get("inputs") or {}
+        if not isinstance(given, dict):
+            problems.append(f"Node {nid} ({ct}): 'inputs' must be an object mapping input names to values.")
+            continue
         specs = input_specs(info, ct, given)
         known = {s[0] for s in specs}
         dyn = {s[0] for s in specs if s[2].get("dynamic")}
@@ -411,7 +414,7 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
                 continue
             if _is_link(v):
                 src = graph.get(str(v[0]))
-                if src is None:
+                if not isinstance(src, dict):
                     problems.append(f"Node {nid} ({ct}).{name}: links to missing node {v[0]}.")
                 else:
                     outs = info.get(src.get("class_type"), {}).get("output", [])
@@ -537,6 +540,8 @@ async def load_workflow(name: str) -> tuple[Graph, str]:
 
 
 async def save_workflow(name: str, graph: Graph, description: str = "") -> tuple[str, list[str]]:
+    if not isinstance(graph, dict) or not graph:
+        raise WorkflowError("Nothing to save: the graph must be a non-empty object mapping node ids to {class_type, inputs}.")
     info = await object_info()
     clean = safe_wf_name(name)
     problems = await validate_fresh(graph)
@@ -645,7 +650,7 @@ async def run_graph(
                 try:
                     j = json.loads(text)
                 except Exception:
-                    raise WorkflowError(f"ComfyUI rejected the prompt (HTTP {r.status}): {text[:800]}")
+                    raise WorkflowError(f"ComfyUI rejected the prompt (HTTP {r.status}): {text[:800]}") from None
                 raise WorkflowError(_format_validation_error(j))
             pid = json.loads(text)["prompt_id"]
 
@@ -706,6 +711,8 @@ async def run_graph(
                     entry = hist[pid]
                     st = entry.get("status", {})
                     if st.get("status_str") == "error":
+                        if any(m[0] == "execution_interrupted" for m in st.get("messages", [])):
+                            raise WorkflowError("The run was interrupted (stopped from the ComfyUI editor or queue) before it finished.")
                         msgs = [m for m in st.get("messages", []) if m[0] == "execution_error"]
                         detail = msgs[-1][1] if msgs else {}
                         raise WorkflowError(

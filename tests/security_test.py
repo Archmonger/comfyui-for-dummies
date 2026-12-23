@@ -71,7 +71,7 @@ async def main():
         check("endpoint-models: no key to changed URL", seen.get("key") == "")
         resp = await c.post("/simple/api/endpoint-models", json={"id": "e1", "base_url": "https://api.good.example/v1", "api_key": mask, "model": "m"})
         check("endpoint-models: key to its own URL", seen.get("key") == "SECRETKEY")
-        resp = await c.put("/simple/api/settings", json={"allow_delete_models": True})
+        await c.put("/simple/api/settings", json={"allow_delete_models": True})
         check("PUT settings cannot enable delete", not config.load_settings()["allow_delete_models"])
     # 3 file tools
     ctx = tools.ToolContext("c", {}, None)

@@ -133,6 +133,13 @@ def set_sys(cid: str, summary_id: int, system: str) -> None:
     db.commit()
 
 
+def clear_sys(cid: str) -> None:
+    """Forget the frozen system prompt so the next turn builds a current one."""
+    db = _db()
+    db.execute("DELETE FROM conv_sys WHERE conv_id=?", (cid,))
+    db.commit()
+
+
 def get_tools_seen(cid: str) -> dict[str, Any] | None:
     r = _db().execute("SELECT snap FROM conv_tools WHERE conv_id=?", (cid,)).fetchone()
     return json.loads(r["snap"]) if r else None
@@ -208,6 +215,12 @@ def get_messages(cid: str) -> list[dict[str, Any]]:
     return out
 
 
+def count_messages(cid: str, roles: Any) -> int:
+    roles = list(roles)
+    q = f"SELECT COUNT(*) FROM messages WHERE conv_id=? AND role IN ({','.join('?' * len(roles))})"
+    return int(_db().execute(q, (cid, *roles)).fetchone()[0])
+
+
 def fork_conversation(cid: str, upto_id: int, title: str) -> dict[str, Any]:
     """A new conversation holding a copy of `cid` up to and including message `upto_id`.
     Attachments are duplicated so that deleting either chat never breaks the other."""
@@ -217,6 +230,18 @@ def fork_conversation(cid: str, upto_id: int, title: str) -> dict[str, Any]:
     db = _db()
     rows = db.execute("SELECT * FROM messages WHERE conv_id=? AND id<=? ORDER BY id", (cid, upto_id)).fetchall()
     new = create_conversation(title, src.get("endpoint_id"))
+    try:
+        _fork_into(db, cid, new["id"], rows)
+        db.commit()
+    except BaseException:   # no half-copied chat in the sidebar
+        db.rollback()
+        delete_conversation(new["id"])
+        raise
+    return get_conversation(new["id"])  # type: ignore[return-value]
+
+
+def _fork_into(db: sqlite3.Connection, cid: str, new_id: str, rows: list[sqlite3.Row]) -> None:
+    new = {"id": new_id}
     idmap: dict[int, int] = {}
     for r in rows:
         body = json.loads(r["body"])
@@ -235,8 +260,6 @@ def fork_conversation(cid: str, upto_id: int, title: str) -> dict[str, Any]:
             snap = db.execute(f"SELECT snap FROM {table} WHERE conv_id=?", (cid,)).fetchone()
             if snap:
                 db.execute(f"INSERT INTO {table}(conv_id,snap) VALUES(?,?)", (new["id"], snap["snap"]))
-    db.commit()
-    return get_conversation(new["id"])  # type: ignore[return-value]
 
 
 def _clone_attachment(a: dict[str, Any], conv_id: str) -> dict[str, Any]:

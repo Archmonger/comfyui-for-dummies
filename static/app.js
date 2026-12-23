@@ -11,7 +11,8 @@ const api = async (path, opts = {}) => {
   return j;
 };
 
-const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null, limits: {} };
+const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null, limits: {}, view: "chat", editFrom: 0, sending: false };
+const isMobile = () => matchMedia("(max-width: 760px)").matches;
 const messagesEl = $("#messages");
 
 // ------------------------------------------------------------------ rendering
@@ -219,6 +220,12 @@ function editMessage(w) {
   renderPending(); const i = $("#input"); i.value = m.text || ""; autosize(); i.focus(); i.setSelectionRange(i.value.length, i.value.length);
   document.body.classList.add("editing");
 }
+// Leave edit mode (Escape, or switching to another chat or view) and drop what was loaded into the composer for it.
+function cancelEdit() {
+  if (!state.editFrom) return;
+  state.editFrom = 0; document.body.classList.remove("editing");
+  $("#input").value = ""; state.pending = []; renderPending(); autosize();
+}
 // Clone the chat up to this message into a new chat (an assistant reply keeps its whole turn) and open it.
 async function forkFrom(w, kind) {
   let u = w;
@@ -255,7 +262,7 @@ function attachActions(w, kind, getText) {
   }, { passive: true });
   w.addEventListener("touchmove", (e) => { if (timer && Math.hypot(e.touches[0].clientX - sx, e.touches[0].clientY - sy) > 10) cancel(); }, { passive: true });
   w.addEventListener("touchend", cancel); w.addEventListener("touchcancel", cancel);
-  w.addEventListener("contextmenu", (e) => { if (matchMedia("(max-width: 760px)").matches) e.preventDefault(); });
+  w.addEventListener("contextmenu", (e) => { if (isMobile()) e.preventDefault(); });
 }
 function openMsgMenu(w, kind, getText, x, y) {
   closeMsgMenu();
@@ -284,8 +291,8 @@ function markFinals() {
   messagesEl.querySelectorAll(".msg.assistant").forEach((w) => { w.classList.remove("final"); w.querySelector(":scope > .msg-actions")?.remove(); });
   let last = null;
   const flush = () => {
-    if (last && last.textContent.trim()) { last.classList.add("final"); attachActions(last, "assistant", () => last._raw || last.querySelector(".bubble").innerText); }
-    last = null;
+    const w = last; last = null;   // the getter runs later, on click: it must not read the loop variable
+    if (w && w.textContent.trim()) { w.classList.add("final"); attachActions(w, "assistant", () => [...w.querySelectorAll(":scope > .bubble")].pop().innerText); }
   };
   for (const n of messagesEl.children) {
     if (n.classList.contains("user")) flush();
@@ -371,8 +378,8 @@ function addReview(m) {
 setInterval(async () => {
   if (!state.cid || state.running || document.hidden) return;
   try {
-    const c = await api(`/conversations/${state.cid}`);
-    if (c.running) return;
+    const cid = state.cid, c = await api(`/conversations/${cid}`);
+    if (c.running || cid !== state.cid || state.running) return;   // the user moved on while this was loading
     const sig = (c.messages || []).filter((m) => m.role === "review").map((m) => m.id + m.status + (m.steps || []).length).join("|");
     if (state.reviewSig === undefined || state.reviewSig === sig) { state.reviewSig = sig; return; }
     state.reviewSig = sig;
@@ -497,7 +504,7 @@ window.addEventListener("pagehide", saveDraft);
 document.addEventListener("visibilitychange", () => { if (document.hidden) saveDraft(); });
 
 function newChat() {
-  saveDraft();
+  saveDraft(); cancelEdit();
   showView("chat");
   state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null); applyDefaultModel();
@@ -506,9 +513,10 @@ function newChat() {
 }
 
 async function openConv(id) {
-  saveDraft();
-  state.streamToken++; showView("chat");
+  saveDraft(); cancelEdit();
+  const tok = ++state.streamToken; showView("chat");
   const c = await api(`/conversations/${id}`);
+  if (tok !== state.streamToken) return;   // another chat was opened meanwhile: that one wins
   state.reviewSig = undefined; state.cid = id; loadDraft(id); setTitle(c.title); history.replaceState(null, "", `#${id}`);
   setMetrics(null);
   const sel = $("#endpoint-select");   // each chat remembers its own model
@@ -534,9 +542,7 @@ async function loadMemories() {
         const text = ta.value.trim();
         if (text === m.text) return loadMemories();
         try {
-          const r = await fetch(`/simple/api/memories/${m.id}`, { method: "PATCH", headers: { "content-type": "application/json" }, body: JSON.stringify({ text }) });
-          const j = await r.json().catch(() => ({}));
-          if (!r.ok) throw new Error(j.error || `Could not save (HTTP ${r.status})`);
+          await api(`/memories/${m.id}`, { method: "PATCH", body: { text } });
           loadMemories();
         } catch (e) { $(".mem-err", row).textContent = e.message; }
       };
@@ -665,15 +671,19 @@ async function send() {
   if (state.pending.some((p) => p.uploading)) return;
   if (!text && !state.pending.length) return;
   if (!state.settings.endpoints.length) { openSettings(); return; }
+  if (state.sending) return;   // a second Enter while the first request is still on its way
+  state.sending = true;
   try {
     let created = false;
     if (!state.cid) {
       const c = await api("/conversations", { method: "POST", body: {} });
       state.cid = c.id; created = true; history.replaceState(null, "", `#${c.id}`);
     }
-    try { if (created) localStorage.removeItem(draftKey(null)); localStorage.removeItem(draftKey(state.cid)); } catch {}
-    const atts = state.pending.map((p) => p.id);
-    const editFrom = state.editFrom || 0;
+    const cid = state.cid, atts = state.pending.map((p) => p.id), editFrom = state.editFrom || 0;
+    await api(`/conversations/${cid}/messages`, { method: "POST", body: { text, attachments: atts, endpoint_id: $("#endpoint-select").value, ...(editFrom ? { edit_from: editFrom } : {}) } });
+    // Only now that the server has the message: clear the composer (a failed send keeps the text and attachments).
+    try { if (created) localStorage.removeItem(draftKey(null)); localStorage.removeItem(draftKey(cid)); } catch {}
+    if (cid !== state.cid) return;
     if (editFrom) {
       state.editFrom = 0; document.body.classList.remove("editing");
       const from = messagesEl.querySelector(`.msg.user[data-mid="${editFrom}"]`);
@@ -681,22 +691,21 @@ async function send() {
     }
     input.value = ""; autosize(); state.pending = []; renderPending();
     if (isMobile()) setComposerOpen(false);
-    await api(`/conversations/${state.cid}/messages`, { method: "POST", body: { text, attachments: atts, endpoint_id: $("#endpoint-select").value, ...(editFrom ? { edit_from: editFrom } : {}) } });
     setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
   } catch (e) { handleEvent({ type: "error", message: e.message }); }
+  finally { state.sending = false; }
 }
 
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
 $("#input").addEventListener("input", autosize);
 $("#input").addEventListener("keydown", (e) => { 
-  if (e.key === "Escape" && state.editFrom) { state.editFrom = 0; document.body.classList.remove("editing"); $("#input").value = ""; state.pending = []; renderPending(); autosize(); return; }
+  if (e.key === "Escape" && state.editFrom) { cancelEdit(); return; }
   if (e.key !== "Enter" || e.isComposing) return;
-  if (matchMedia("(max-width: 760px)").matches) return;   // mobile: Enter always inserts a newline (use the send button)
+  if (isMobile()) return;   // mobile: Enter always inserts a newline (use the send button)
   const enterSends = state.settings?.send_on_enter !== false;
   if (enterSends ? !e.shiftKey : (e.ctrlKey || e.metaKey)) { e.preventDefault(); send(); }
 });
 // Mobile: focusing the input expands the composer to full screen; only the collapse button closes it (and blurs, so the keyboard hides).
-const isMobile = () => matchMedia("(max-width: 760px)").matches;
 const setComposerOpen = (open) => { document.body.classList.toggle("composer-open", open); if (!open) $("#input").blur(); };
 $("#input").addEventListener("focus", () => { if (isMobile()) setComposerOpen(true); });
 $("#collapse-btn").onclick = () => setComposerOpen(false);
@@ -704,16 +713,15 @@ const vv = window.visualViewport;
 if (vv) { const fit = () => document.documentElement.style.setProperty("--vvh", vv.height + "px"); vv.addEventListener("resize", fit); fit(); }
 $("#send-btn").onclick = send;
 $("#new-chat").onclick = newChat;
-const mobile = () => matchMedia("(max-width: 760px)").matches;
 const closeDrawer = () => $("#sidebar").classList.remove("open");
 $("#m-menu").onclick = () => $("#sidebar").classList.add("open");
 $("#side-backdrop").onclick = closeDrawer;
 $("#sidebar").addEventListener("click", (e) => {
-  if (!mobile()) return;
+  if (!isMobile()) return;
   if (e.target.closest("#toggle-sidebar")) { closeDrawer(); return; }
   if (e.target.closest(".conv, #new-chat, .btn-lib, .side-link")) closeDrawer();
 });
-$("#toggle-sidebar").onclick = () => { if (mobile()) return; const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); }; () => { const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); };
+$("#toggle-sidebar").onclick = () => { if (isMobile()) return; const c = $("#sidebar").classList.toggle("collapsed"); localStorage.setItem("fd.collapsed", c ? "1" : ""); };
 if (localStorage.getItem("fd.collapsed")) $("#sidebar").classList.add("collapsed");
 $("#search-btn").onclick = () => {
   $("#sidebar").classList.remove("collapsed"); const i = $("#search-input"); i.hidden = !i.hidden;
@@ -865,17 +873,17 @@ function renderEndpoints() {
       <label class="field">API type <select data-k="api_format"><option value="openai_chat">OpenAI Chat Completions</option><option value="openai_responses">OpenAI Responses</option><option value="anthropic">Anthropic Messages</option></select></label></div>
     <label class="field">Base URL <input data-k="base_url" value="${esc(e.base_url)}" placeholder="${hints[e.api_format]}"></label>
     <label class="field">API key (leave empty if none) <input data-k="api_key" type="password" value="${esc(e.api_key)}" autocomplete="off"></label>
-    <label class="field">Model <div class="models-pick"><input data-k="model" list="model-list" value="${esc(e.model)}"><datalist id="model-list"></datalist><button type="button" class="btn-secondary" id="fetch-models">Fetch list</button></div></label>
+    <label class="field">Model <div class="models-pick"><input data-k="model" value="${esc(e.model)}"><button type="button" class="btn-secondary" id="fetch-models">Fetch list</button></div></label>
     <div class="row"><label class="field">Context window (tokens, blank = auto) <input data-k="context_window" type="number" min="1024" step="1024" value="${e.context_window || ""}" placeholder="auto"></label>
       <label class="field">Max output tokens (blank = auto) <input data-k="max_output_tokens" type="number" min="1" step="256" value="${e.max_output_tokens || ""}" placeholder="auto"></label></div>
-    <div class="row"><label class="field">Reasoning effort (optional) <input data-k="reasoning_effort" list="effort-list" value="${esc(e.reasoning_effort)}"><datalist id="effort-list">${EFFORTS.map((x) => `<option value="${x}">`).join("")}</datalist></label>
+    <div class="row"><label class="field">Reasoning effort (optional) <input data-k="reasoning_effort" value="${esc(e.reasoning_effort)}"></label>
       <div style="flex:1;padding-top:18px"><label class="field check"><input type="checkbox" data-k="supports_images" ${e.supports_images ? "checked" : ""}> Model can see images</label>
       <label class="field check"><input type="checkbox" data-k="supports_video" ${e.supports_video ? "checked" : ""}> Model accepts native video</label></div></div>
     <label class="field check"><input type="checkbox" data-k="__default" ${draft.default_endpoint === e.id ? "checked" : ""}> <span>Use as the default for new chats<small>Only one model can be the default. Other chats keep the model they were last using.</small></span></label>
     ${draft.endpoints.length > 1 ? '<button type="button" class="btn-danger" id="del-ep">Remove this endpoint</button>' : ""}</div>`;
   $("[data-k=api_format]", box).value = e.api_format;
   enhanceSelect($("[data-k=api_format]", box));
-  enhanceCombo($("[data-k=model]", box), () => (draft._models || []).map((m) => m.id));
+  enhanceCombo($("[data-k=model]", box), () => (e._models || []).map((m) => m.id));
   enhanceCombo($("[data-k=reasoning_effort]", box), () => EFFORTS);
   box.querySelectorAll("[data-k]").forEach((inp) => inp.addEventListener("input", () => {
     if (inp.dataset.k === "__default") { draft.default_endpoint = inp.checked ? e.id : (draft.default_endpoint === e.id ? null : draft.default_endpoint); renderEndpoints(); return; }
@@ -884,7 +892,7 @@ function renderEndpoints() {
     if (inp.dataset.k === "api_format") renderEndpoints(); if (inp.dataset.k === "name") $$tab();
   }));
   const applyModelInfo = (e, box) => {
-    const hit = (draft._models || []).find((m) => m.id === e.model); if (!hit) return;
+    const hit = (e._models || []).find((m) => m.id === e.model); if (!hit) return;
     if (hit.video != null) { e.supports_video = hit.video; $("[data-k=supports_video]", box).checked = hit.video; }
   };
   const $$tab = () => { tabs.children[epIndex].textContent = (e.name || "Endpoint") + (draft.default_endpoint === e.id ? " ★" : ""); };
@@ -892,8 +900,7 @@ function renderEndpoints() {
     const st = $("#settings-status"); st.textContent = "Fetching models…";
     try {
       const { models } = await api("/endpoint-models", { method: "POST", body: e });
-      $("#model-list", box).innerHTML = models.map((m) => `<option value="${esc(m.id)}">`).join("");
-      draft._models = models; st.textContent = `${models.length} models found.`;
+      e._models = models; st.textContent   // per endpoint: another endpoint's list must not leak into this one = `${models.length} models found.`;
       applyModelInfo(e, box);
     } catch (err) { st.textContent = "Could not list models: " + err.message; }
   };
@@ -910,7 +917,7 @@ $("#settings-save").onclick = async () => {
     draft.allow_hf_downloads = $("#set-hf-allow").checked; draft.allow_url_downloads = $("#set-url-allow").checked; draft.allow_delete_models = $("#set-del-model").checked;
     draft.allow_delete_workflows = $("#set-del-wf").checked; draft.allow_web_search = $("#set-web-allow").checked;
   }
-  draft.active_endpoint = draft.endpoints[epIndex]?.id; delete draft._models;
+  draft.active_endpoint = draft.endpoints[epIndex]?.id; draft.endpoints.forEach((x) => delete x._models);
   try { await api("/settings", { method: "PUT", body: draft }); await loadSettings(); state.limits = {}; $("#settings-dialog").close(); }
   catch (e) { $("#settings-status").textContent = "Save failed: " + e.message; }
 };
@@ -921,7 +928,7 @@ $("#settings-save").onclick = async () => {
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState());
   await refreshList();
   const hash = location.hash.slice(1);
-  if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash); else applyDefaultModel();
+  if (hash && state.convs.some((c) => c.id === hash)) await openConv(hash); else { applyDefaultModel(); loadDraft(null); }
   if (!state.settings.endpoints.length) openSettings();
 })();
 
@@ -943,7 +950,7 @@ const galChanged = () => {
 $("#gal-q").addEventListener("input", galChanged); $("#gal-sort").addEventListener("change", galChanged); $("#gal-age").addEventListener("change", galChanged);
 enhanceSelect($("#gal-sort")); enhanceSelect($("#gal-age"));
 async function openGallery(kind, page = 1) {
-  saveDraft();
+  saveDraft(); cancelEdit();
   state.streamToken++; state.cid = null; setRunning(false); setTitle(GAL[kind]); history.replaceState(null, "", location.pathname);
   showView(kind); refreshList();
   $("#gal-h").textContent = GAL[kind]; const g = $("#gal-grid"); g.innerHTML = '<p class="gal-empty">Loading…</p>';
@@ -965,4 +972,7 @@ async function openGallery(kind, page = 1) {
 }
 document.querySelectorAll("[data-gal]").forEach((b) => (b.onclick = () => openGallery(b.dataset.gal)));
 
-if (matchMedia("(max-width: 760px)").matches) document.activeElement?.blur?.();
+// Clicking a "done" notification while the app is open only changes the #hash: follow it.
+window.addEventListener("hashchange", () => { const h = location.hash.slice(1); if (h && h !== state.cid && state.convs.some((c) => c.id === h)) openConv(h); });
+
+if (isMobile()) document.activeElement?.blur?.();
