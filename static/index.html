@@ -117,12 +117,13 @@
               <textarea id="set-extra" rows="4" placeholder="e.g. I prefer photorealistic styles. Keep videos under 5 seconds."></textarea></label>
             <h4 class="set-group">Long conversations<small>When a chat nears the model's context window, older messages are folded into a summary so it can keep going.</small></h4>
             <div class="row">
-              <label class="field">Compaction retains this many recent messages <input id="set-keep" type="number" min="2" max="200"></label>
-              <label class="field">Auto-compact at (% of context window) <input id="set-compact" type="number" min="30" max="95"></label>
+              <label class="field">Recent messages to keep <input id="set-keep" type="number" min="2" max="200"></label>
+              <label class="field">Compact at (% of context) <input id="set-compact" type="number" min="30" max="95"></label>
             </div>
           </section>
           <section data-sec="auto" hidden>
-            <label class="field check"><input type="checkbox" id="set-auto-title"> <span>Auto-generate conversation names<small>Once, after the first message. Uses that message and your recent chat titles for a consistent style.</small></span></label>
+            <h4 class="set-group">Titles &amp; suggestions</h4>
+            <label class="field check"><input type="checkbox" id="set-auto-title"> <span>Auto-generate chat titles<small>Runs once after the first message, matching the style of your recent chat titles.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-auto-sugg"> <span>Auto-generate recommended prompts<small>Shown on the new-chat screen, based on your recent opening prompts. Refreshed when you start a chat.</small></span></label>
             <div class="row">
               <label class="field">Recent chats used as context <input id="set-history" type="number" min="0" max="100"></label>
@@ -132,33 +133,37 @@
           <section data-sec="interface" hidden>
             <h4 class="set-group">Chat</h4>
             <label class="field check"><input type="checkbox" id="set-enter"> <span>Press Enter to send<small>Off: Enter adds a new line, Ctrl/Cmd+Enter sends.</small></span></label>
-            <label class="field check"><input type="checkbox" id="set-embed"> <span>Keep tool results inside their collapsed tool details<small>Images/videos from run_workflow, view_image, etc. stay in the tool region. Results the assistant presents with display_result always appear in the chat.</small></span></label>
-            <label class="field check"><input type="checkbox" id="set-wide"> <span>Wide chat interface<small>Removes the maximum width of the chat area so messages and the input fill the window.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-embed"> <span>Keep tool media inside tool details<small>Images/videos from run_workflow, view_image, etc. stay in the tool region. Results presented with display_result always appear in the chat.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-wide"> <span>Wide chat layout<small>Removes the maximum width of the chat area so messages and the input fill the window.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-exp-tools"> <span>Expand tool calls by default</span></label>
-            <label class="field check"><input type="checkbox" id="set-exp-think"> <span>Expand the assistant's thinking by default</span></label>
+            <label class="field check"><input type="checkbox" id="set-exp-think"> <span>Expand thinking by default</span></label>
             <h4 class="set-group">Notifications</h4>
-            <label class="field check"><input type="checkbox" id="set-notify"> <span>Show notification on chat completion<small>Shows a browser notification such as "Done: chat name" when the assistant finishes its turn. Your browser will ask for permission.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-notify"> <span>Notify when a reply finishes<small>Shows a browser notification such as "Done: chat name" when the assistant finishes its turn. Your browser will ask for permission.</small></span></label>
             <p class="muted" id="notify-note" hidden></p>
             <h4 class="set-group">Library</h4>
-            <label class="field">Max items shown per library page <input id="set-gal" type="number" min="5" max="500" step="5"></label>
+            <label class="field">Items per page <input id="set-gal" type="number" min="5" max="500" step="5"></label>
           </section>
           <section data-sec="security" hidden>
+            <h4 class="set-group">Tool permissions</h4>
             <p class="muted" id="sec-note"></p>
-            <label class="field check"><input type="checkbox" id="set-hf-allow" disabled> <span>Allow downloading AI models from Hugging Face<small>Lets the assistant use huggingface_download to install models on this server.</small></span></label>
-            <label class="field check"><input type="checkbox" id="set-url-allow" disabled> <span>Allow input content downloading from a URL<small>Lets the assistant download or view images/videos from web addresses.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-hf-allow" disabled> <span>Allow downloading models from Hugging Face<small>Lets the assistant use huggingface_download to install models on this server.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-url-allow" disabled> <span>Allow downloading files from URLs<small>Lets the assistant download or view images/videos from web addresses.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-del-model" disabled> <span>Allow deleting models<small>Gives the assistant a delete_model tool for model files. Off by default.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-del-wf" disabled> <span>Allow deleting workflows<small>Gives the assistant a delete_workflow tool. Off by default.</small></span></label>
             <label class="field check"><input type="checkbox" id="set-web-allow" disabled> <span>Allow web search<small>Lets the assistant search the web.</small></span></label>
+            <h4 class="set-group">Credentials</h4>
             <label class="field">Hugging Face token <input id="set-hf-token" type="password" autocomplete="off" placeholder="hf_… (optional, for gated/private repos)"></label>
           </section>
           <section data-sec="memories" hidden>
             <label class="field check"><input type="checkbox" id="set-mem-on"> <span>Enable memories<small>When off, the assistant can't save memories and saved ones are not shown to it. Existing memories are kept.</small></span></label>
             <h4 class="set-group">Automatic review<small>A second pass over finished chats that saves lessons and preferences for you.</small></h4>
-            <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chat for memories<small>After the idle delay below, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
+            <label class="field check"><input type="checkbox" id="set-rev-on"> <span>Automatically review chats for memories<small>After the idle delay below, a reviewer looks for lessons learned and your preferences and saves them as memories.</small></span></label>
             <label class="field">Reviewer model <select id="set-rev-ep"></select></label>
             <label class="field">Reviewer sees <select id="set-rev-ctx"><option value="snippet">A condensed snippet of the chat</option><option value="full">The full conversation (reuses the server's prompt cache)</option></select></label>
-            <label class="field">Reviewer idle delay (seconds) <input id="set-rev-idle" type="number" min="5" max="3600" step="5"></label>
-            <label class="field">Reviewer timeout (seconds) <input id="set-rev-timeout" type="number" min="10" max="900" step="10"></label>
+            <div class="row">
+              <label class="field">Idle delay (seconds) <input id="set-rev-idle" type="number" min="5" max="3600" step="5"></label>
+              <label class="field">Timeout (seconds) <input id="set-rev-timeout" type="number" min="10" max="900" step="10"></label>
+            </div>
             <h4 class="set-group">Saved memories</h4>
             <p class="hint">Memories the assistant saved for itself (lessons learned, your preferences). They are included in every chat. You can edit or remove any of them.</p>
             <div id="mem-list"></div>
