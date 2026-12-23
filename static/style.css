@@ -375,11 +375,12 @@ details.tool > summary, details.think > summary { transition: color .18s ease; }
   #m-title { flex: 1; min-width: 0; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; font-weight: 600; }
   #messages { padding-top: 8px; }
   #composer-wrap .hint { display: none; }
-  #composer { display: grid; grid-template-columns: auto 1fr auto; align-items: center; border-radius: 20px; }
+  #composer { display: grid; grid-template-columns: auto 1fr auto auto; align-items: center; border-radius: 20px; }
   #composer textarea { grid-column: 1 / -1; grid-row: 1; width: 100%; box-sizing: border-box; min-height: 44px; overflow-wrap: anywhere; }
   #attach-btn { grid-column: 1; grid-row: 2; }
   #endpoint-select { grid-column: 2; grid-row: 2; min-width: 0; max-width: 100%; justify-self: start; }
   #send-btn { grid-column: 3; grid-row: 2; }
+  #queue-btn { grid-column: 4; grid-row: 2; }
   .set-layout { flex-direction: column; }
   #set-nav { flex-direction: row; flex-wrap: nowrap; overflow-x: auto; width: 100%; gap: 4px; border-bottom: 1px solid var(--border); padding-bottom: 6px; }
   #set-nav button { white-space: nowrap; flex-shrink: 0; }
