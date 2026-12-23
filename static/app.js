@@ -11,7 +11,7 @@ const api = async (path, opts = {}) => {
   return j;
 };
 
-const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null, limits: {}, view: "chat", editFrom: 0, sending: false };
+const state = { convs: [], cid: null, settings: null, pending: [], running: false, streamToken: 0, cur: null, limits: {}, view: "chat", editFrom: 0, sending: false, queue: [] };
 const isMobile = () => matchMedia("(max-width: 760px)").matches;
 const messagesEl = $("#messages");
 
@@ -104,7 +104,7 @@ function renderBubble(c) {
 
 function handleEvent(ev) {
   switch (ev.type) {
-    case "user_message": return addUser(ev.message);
+    case "user_message": refreshQueue(); return addUser(ev.message);
     case "memory_update": return addMemUpdate(ev.message);
     case "tools_update": return addToolsUpdate(ev.message);
     case "model_switch": state.cur = null; return addModelSwitch(ev.message);
@@ -183,7 +183,7 @@ function handleEvent(ev) {
     }
     case "status": { $("#status-note")?.remove(); if (ev.text) { const n = el("div", "compact-note", esc(ev.text)); n.id = "status-note"; messagesEl.appendChild(n); scrollDown(true); } break; }
     case "compaction": addCompaction(ev.text); break;
-    case "done": $("#status-note")?.remove(); state.cur = null; markFinals(); break;
+    case "done": $("#status-note")?.remove(); state.cur = null; markFinals(); refreshQueue(); break;
   }
 }
 const brief = (a) => { const v = a?.query ?? a?.name ?? a?.workflow ?? a?.path ?? a?.url ?? a?.class_type ?? a?.folder ?? ""; return typeof v === "string" ? v.slice(0, 70) : ""; };
@@ -497,7 +497,7 @@ function saveDraft() {
 }
 function loadDraft(cid) {
   let v = ""; try { v = localStorage.getItem(draftKey(cid)) || ""; } catch {}
-  $("#input").value = v; autosize();
+  $("#input").value = v; autosize(); syncQueueBtn();
 }
 $("#input").addEventListener("input", () => { clearTimeout(draftTimer); draftTimer = setTimeout(saveDraft, 400); });
 window.addEventListener("pagehide", saveDraft);
@@ -506,7 +506,7 @@ document.addEventListener("visibilitychange", () => { if (document.hidden) saveD
 function newChat() {
   saveDraft(); cancelEdit();
   showView("chat");
-  state.cid = null; state.streamToken++; state.cur = null; setRunning(false);
+  state.cid = null; state.streamToken++; state.cur = null; state.queue = []; setRunning(false);
   messagesEl.innerHTML = ""; messagesEl.appendChild(emptyState()); setMetrics(null); applyDefaultModel();
   setTitle(""); history.replaceState(null, "", location.pathname);
   loadDraft(null); refreshList(); $("#input").focus();
@@ -523,6 +523,7 @@ async function openConv(id) {
   if (c.endpoint_id && sel.value !== c.endpoint_id && [...sel.options].some((o) => o.value === c.endpoint_id)) { sel.value = c.endpoint_id; sel._dd?.sync(); }
   replayPersisted(c.messages);
   pinBottom();
+  state.queue = c.queue || [];
   setRunning(c.running);
   if (c.running) streamRun(id, 0);
   refreshList().then(() => { if (state.cid === id) markSeen(); });
@@ -556,6 +557,39 @@ async function loadMemories() {
 function setRunning(r) {
   state.running = r;
   const b = $("#send-btn"); b.classList.toggle("stop", r); b.textContent = r ? "■" : "➤"; b.title = r ? "Stop" : "Send"; b.disabled = false;
+  syncQueueBtn(); renderQueue();
+}
+
+// ---- messages sent while the assistant is working: queued (sent when it is done) or steering (sent after its current step)
+const hasDraft = () => !!($("#input").value.trim() || state.pending.length);
+function syncQueueBtn() { $("#queue-btn").hidden = !(state.running && hasDraft()); }
+function renderQueue() {
+  const box = $("#queue"); box.innerHTML = "";
+  for (const q of state.queue || []) {
+    const steer = q.mode === "steer" && state.running;
+    const row = el("div", "qitem" + (steer ? " steer" : ""));
+    const n = q.attachments?.length || 0;
+    row.innerHTML = `<span class="qtag">${steer ? "Steering" : state.running ? "Queued" : "Not sent"}</span><span class="qtext">${esc(q.text || "")}${n ? ` <small>📎 ${n}</small>` : ""}</span>`
+      + (steer ? "" : `<button type="button" class="qsteer">${state.running ? "Steer" : "Send now"}</button>`)
+      + `<button type="button" class="qrm" title="Remove">✕</button>`;
+    row.title = steer ? "Will be sent as soon as the current step finishes" : state.running ? "Will be sent when the assistant is done. Steer sends it after the current step instead." : "The assistant stopped before this was sent";
+    const act = async (path, opts) => {
+      const cid = state.cid;
+      try {
+        const r = await api(`/conversations/${cid}/queue/${q.id}${path}`, opts);
+        if (cid !== state.cid) return;
+        state.queue = r.queue; renderQueue();
+        if (r.started) { setRunning(true); streamRun(cid, 0); }
+      } catch (e) { handleEvent({ type: "error", message: e.message }); }
+    };
+    $(".qrm", row).onclick = () => act("", { method: "DELETE" });
+    const s = $(".qsteer", row); if (s) s.onclick = () => act("/steer", { method: "POST", body: { endpoint_id: $("#endpoint-select").value } });
+    box.appendChild(row);
+  }
+}
+async function refreshQueue() {
+  const cid = state.cid; if (!cid) return;
+  try { const r = await api(`/conversations/${cid}/queue`); if (cid === state.cid) { state.queue = r.queue; renderQueue(); } } catch {}
 }
 
 // Resolves when the tab is usable again. Several signals, because visibilitychange alone is missed after sleep, bfcache restores and some window switches.
@@ -665,8 +699,8 @@ function updateNotifyNote() {
 $("#set-notify").onchange = async (e) => { if (e.target.checked && canNotify() && Notification.permission === "default") await Notification.requestPermission(); updateNotifyNote(); };
 
 // ------------------------------------------------------------------ sending
+async function stop() { if (state.cid) await api(`/conversations/${state.cid}/cancel`, { method: "POST", body: {} }); }
 async function send() {
-  if (state.running) { await api(`/conversations/${state.cid}/cancel`, { method: "POST", body: {} }); return; }
   const input = $("#input"); const text = input.value.trim();
   if (state.pending.some((p) => p.uploading)) return;
   if (!text && !state.pending.length) return;
@@ -680,7 +714,7 @@ async function send() {
       state.cid = c.id; created = true; history.replaceState(null, "", `#${c.id}`);
     }
     const cid = state.cid, atts = state.pending.map((p) => p.id), editFrom = state.editFrom || 0;
-    await api(`/conversations/${cid}/messages`, { method: "POST", body: { text, attachments: atts, endpoint_id: $("#endpoint-select").value, ...(editFrom ? { edit_from: editFrom } : {}) } });
+    const res = await api(`/conversations/${cid}/messages`, { method: "POST", body: { text, attachments: atts, endpoint_id: $("#endpoint-select").value, ...(editFrom ? { edit_from: editFrom } : {}) } });
     // Only now that the server has the message: clear the composer (a failed send keeps the text and attachments).
     try { if (created) localStorage.removeItem(draftKey(null)); localStorage.removeItem(draftKey(cid)); } catch {}
     if (cid !== state.cid) return;
@@ -691,13 +725,14 @@ async function send() {
     }
     input.value = ""; autosize(); state.pending = []; renderPending();
     if (isMobile()) setComposerOpen(false);
+    if (res?.queued) { state.queue = res.queue; renderQueue(); syncQueueBtn(); return; }   // the assistant is busy: the message waits
     setRunning(true); streamRun(state.cid, 0); setTimeout(() => { refreshList().then(() => { const c = state.convs.find((x) => x.id === state.cid); if (c) setTitle(c.title); }); }, 400);
   } catch (e) { handleEvent({ type: "error", message: e.message }); }
   finally { state.sending = false; }
 }
 
 function autosize() { const t = $("#input"); t.style.height = "auto"; t.style.height = Math.min(t.scrollHeight, 200) + "px"; }
-$("#input").addEventListener("input", autosize);
+$("#input").addEventListener("input", () => { autosize(); syncQueueBtn(); });
 $("#input").addEventListener("keydown", (e) => { 
   if (e.key === "Escape" && state.editFrom) { cancelEdit(); return; }
   if (e.key !== "Enter" || e.isComposing) return;
@@ -711,7 +746,8 @@ $("#input").addEventListener("focus", () => { if (isMobile()) setComposerOpen(tr
 $("#collapse-btn").onclick = () => setComposerOpen(false);
 const vv = window.visualViewport;
 if (vv) { const fit = () => document.documentElement.style.setProperty("--vvh", vv.height + "px"); vv.addEventListener("resize", fit); fit(); }
-$("#send-btn").onclick = send;
+$("#send-btn").onclick = () => (state.running ? stop() : send());
+$("#queue-btn").onclick = send;
 $("#new-chat").onclick = newChat;
 const closeDrawer = () => $("#sidebar").classList.remove("open");
 $("#m-menu").onclick = () => $("#sidebar").classList.add("open");
@@ -758,6 +794,7 @@ function renderPending() {
     $(".rm", a).onclick = () => { state.pending = state.pending.filter((x) => x !== p); renderPending(); };
     box.appendChild(a);
   });
+  syncQueueBtn();
 }
 $("#attach-btn").onclick = () => $("#file-input").click();
 $("#file-input").onchange = (e) => { addFiles([...e.target.files]); e.target.value = ""; };

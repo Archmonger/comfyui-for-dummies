@@ -257,6 +257,7 @@ class RunState:
         self.recent: list[str] = []   # signatures of the latest tool calls, for loop detection
         self.fail_streak = 0          # consecutive failed tool calls
         self.compact_failed = False
+        self.closing = False          # the run found nothing more to do and is ending: new messages start a new run instead of queueing
 
     async def emit(self, ev: dict[str, Any]) -> None:
         async with self.cond:
@@ -330,7 +331,7 @@ def _memory_update_text(m: dict[str, Any]) -> str:
     return "\n".join(out)
 
 
-async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoint: dict[str, Any]) -> RunState:
+def _add_user(conv_id: str, text: str, attachment_ids: list[str], notes: bool = True) -> int:
     atts = []
     for aid in attachment_ids:
         a = store.get_attachment(aid)
@@ -338,8 +339,43 @@ async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoin
             store.bind_attachment(aid, conv_id)
             atts.append({k: a[k] for k in ("id", "name", "kind", "mime", "path", "comfy_name")})
     mid = store.add_message(conv_id, "user", {"text": text, "attachments": atts})
-    _note_memory_changes(conv_id)
-    _note_tool_changes(conv_id)
+    if notes:
+        _note_memory_changes(conv_id)
+        _note_tool_changes(conv_id)
+    return mid
+
+
+async def _emit_user(rs: RunState, mid: int) -> None:
+    msgs = store.get_messages(rs.conv_id)
+    user = next((m for m in msgs if m["id"] == mid), None)
+    if user:
+        await rs.emit({"type": "user_message", "message": user})
+        for nxt in (m for m in msgs if m["id"] > mid):
+            if nxt["role"] not in ("memory_update", "tools_update"):
+                break
+            await rs.emit({"type": nxt["role"], "message": nxt})
+
+
+def accepts_queue(conv_id: str) -> bool:
+    """True while a run is active and will still pick up waiting messages."""
+    rs = RUNS.get(conv_id)
+    return bool(rs and not rs.finished and not rs.closing)
+
+
+async def _inject(rs: RunState, steer_only: bool) -> bool:
+    """Send the next waiting message into the running turn. Mid-turn only steered ones go in; at the end of a turn queued ones do too."""
+    item = store.queue_take(rs.conv_id, steer_only=steer_only)
+    if not item:
+        return False
+    if not steer_only and load_settings().get("memories_enabled", True):
+        store.set_mem_seen(rs.conv_id, memories.snapshot())   # a turn just ended: the model's own memory edits are not news
+    mid = _add_user(rs.conv_id, item["text"], item["attachments"], notes=not steer_only)
+    await _emit_user(rs, mid)
+    return True
+
+
+async def start_turn(conv_id: str, text: str, attachment_ids: list[str], endpoint: dict[str, Any]) -> RunState:
+    mid = _add_user(conv_id, text, attachment_ids)
     conv = store.get_conversation(conv_id)
     if conv and conv["title"] == "New chat":
         store.rename_conversation(conv_id, (text or (atts[0]["name"] if atts else "New chat")).strip().replace("\n", " ")[:60])
@@ -356,13 +392,7 @@ async def _begin(conv_id: str, endpoint: dict[str, Any], first_msg_id: int) -> R
     rs = RunState(conv_id)
     rs.base_msg_id = first_msg_id
     RUNS[conv_id] = rs
-    user = next((m for m in store.get_messages(conv_id) if m["id"] == first_msg_id), None)
-    if user:
-        await rs.emit({"type": "user_message", "message": user})
-        for nxt in (m for m in store.get_messages(conv_id) if m["id"] > first_msg_id):
-            if nxt["role"] not in ("memory_update", "tools_update"):
-                break
-            await rs.emit({"type": nxt["role"], "message": nxt})
+    await _emit_user(rs, first_msg_id)
     rs.task = asyncio.create_task(_run(rs, endpoint))
     return rs
 
@@ -460,9 +490,19 @@ async def _run(rs: RunState, ep: dict[str, Any]) -> None:
             text = reasoning = ""
             pending_calls, calls = calls, []
             if not pending_calls:
+                # The model handed the conversation back: send the next waiting message, if any, as a new turn of this run.
+                if await _inject(rs, False):
+                    continue
+                rs.closing = True   # set without yielding after the empty check, so no message can slip into the queue unseen
                 return
-            for c in pending_calls:
+            for i, c in enumerate(pending_calls):
                 await _exec_tool(rs, ep, c)
+                if i + 1 < len(pending_calls) and store.queue_has_steer(cid):
+                    # A steered message goes in as soon as the current step ends; every call still needs an answer first.
+                    for s in pending_calls[i + 1:]:
+                        await _skip_tool(rs, s)
+                    break
+            await _inject(rs, True)
     except asyncio.CancelledError:
         # Persist what we have so history stays coherent, then answer any dangling tool calls.
         if text or calls:
@@ -521,6 +561,16 @@ def _loop_check(rs: RunState, c: dict[str, Any], failed: bool) -> str | None:
         if reps >= r or rs.fail_streak >= f:
             return f"[System {text} (same call x{reps}, {rs.fail_streak} failures in a row)]"
     return None
+
+
+SKIPPED = ("Not run: the user sent a new message before this call started. Read their message first, "
+           "then call this tool again only if it is still needed.")
+
+
+async def _skip_tool(rs: RunState, c: dict[str, Any]) -> None:
+    body = {"tool_call_id": c["id"], "name": c["name"], "text": SKIPPED, "is_error": True, "attach": [], "display": [], "present": [], "seconds": 0}
+    mid = store.add_message(rs.conv_id, "tool", body)
+    await rs.emit({"type": "tool_result", "id": c["id"], "message_id": mid, "text": SKIPPED, "is_error": True, "display": [], "present": [], "seconds": 0})
 
 
 async def _exec_tool(rs: RunState, ep: dict[str, Any], c: dict[str, Any]) -> None:

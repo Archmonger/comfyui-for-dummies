@@ -68,6 +68,10 @@ def _db() -> sqlite3.Connection:
                 CREATE TABLE IF NOT EXISTS conv_tools(
                     conv_id TEXT PRIMARY KEY REFERENCES conversations(id) ON DELETE CASCADE, snap TEXT NOT NULL);
                 CREATE INDEX IF NOT EXISTS idx_msg_conv ON messages(conv_id, id);
+                CREATE TABLE IF NOT EXISTS queued(
+                    id INTEGER PRIMARY KEY AUTOINCREMENT,
+                    conv_id TEXT NOT NULL REFERENCES conversations(id) ON DELETE CASCADE,
+                    text TEXT NOT NULL, attachments TEXT NOT NULL, mode TEXT NOT NULL, created REAL NOT NULL);
                 CREATE TABLE IF NOT EXISTS attachments(
                     id TEXT PRIMARY KEY, conv_id TEXT, name TEXT NOT NULL, kind TEXT NOT NULL,
                     mime TEXT, size INTEGER, path TEXT NOT NULL, comfy_name TEXT, created REAL NOT NULL);
@@ -201,6 +205,50 @@ def update_message(mid: int, body: dict[str, Any]) -> None:
     db = _db()
     db.execute("UPDATE messages SET body=? WHERE id=?", (json.dumps(body, ensure_ascii=False), mid))
     db.commit()
+
+
+# ---- messages sent while the assistant is working: "queue" waits for the end of the turn, "steer" goes in after the current step
+def _queued(r: sqlite3.Row) -> dict[str, Any]:
+    return {"id": r["id"], "text": r["text"], "attachments": json.loads(r["attachments"]), "mode": r["mode"], "created": r["created"]}
+
+
+def queue_add(cid: str, text: str, attachment_ids: list[str], mode: str) -> int:
+    db = _db()
+    cur = db.execute("INSERT INTO queued(conv_id,text,attachments,mode,created) VALUES(?,?,?,?,?)",
+                     (cid, text, json.dumps(attachment_ids), "steer" if mode == "steer" else "queue", time.time()))
+    db.commit()
+    return int(cur.lastrowid)
+
+
+def queue_list(cid: str) -> list[dict[str, Any]]:
+    return [_queued(r) for r in _db().execute("SELECT * FROM queued WHERE conv_id=? ORDER BY id", (cid,))]
+
+
+def queue_has_steer(cid: str) -> bool:
+    return _db().execute("SELECT 1 FROM queued WHERE conv_id=? AND mode='steer' LIMIT 1", (cid,)).fetchone() is not None
+
+
+def queue_set_mode(cid: str, qid: int, mode: str) -> bool:
+    db = _db()
+    n = db.execute("UPDATE queued SET mode=? WHERE conv_id=? AND id=?", ("steer" if mode == "steer" else "queue", cid, qid)).rowcount
+    db.commit()
+    return n > 0
+
+
+def queue_take(cid: str, qid: int | None = None, steer_only: bool = False) -> dict[str, Any] | None:
+    """Remove and return one waiting message: the given one, else the oldest steered one, else (unless steer_only) the oldest queued one."""
+    db = _db()
+    if qid is not None:
+        r = db.execute("SELECT * FROM queued WHERE conv_id=? AND id=?", (cid, qid)).fetchone()
+    else:
+        r = db.execute("SELECT * FROM queued WHERE conv_id=? AND mode='steer' ORDER BY id LIMIT 1", (cid,)).fetchone()
+        if not r and not steer_only:
+            r = db.execute("SELECT * FROM queued WHERE conv_id=? ORDER BY id LIMIT 1", (cid,)).fetchone()
+    if not r:
+        return None
+    db.execute("DELETE FROM queued WHERE id=?", (r["id"],))
+    db.commit()
+    return _queued(r)
 
 
 def get_messages(cid: str) -> list[dict[str, Any]]:

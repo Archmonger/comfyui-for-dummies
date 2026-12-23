@@ -102,7 +102,7 @@ def register(routes: web.RouteTableDef) -> None:
         if running:  # the live run replays its own events, so hide its persisted messages
             base = agent.RUNS[cid].base_msg_id
             msgs = [m for m in msgs if m["id"] < base]
-        return _json({**c, "running": running, "messages": [_public_msg(m) for m in msgs]})
+        return _json({**c, "running": running, "messages": [_public_msg(m) for m in msgs], "queue": _queue(cid)})
 
     @routes.patch("/simple/api/conversations/{cid}")
     async def patch_conv(request):
@@ -190,6 +190,49 @@ def register(routes: web.RouteTableDef) -> None:
         agent.forget(cid)
         return _json({"ok": True})
 
+    def _queue(cid):
+        out = []
+        for q in store.queue_list(cid):
+            atts = [a for a in (store.get_attachment(i) for i in q["attachments"]) if a]
+            out.append({"id": q["id"], "text": q["text"], "mode": q["mode"], "attachments": [{"name": a["name"], "kind": a["kind"]} for a in atts]})
+        return out
+
+    @routes.get("/simple/api/conversations/{cid}/queue")
+    async def get_queue(request):
+        return _json({"queue": _queue(request.match_info["cid"])})
+
+    @routes.delete("/simple/api/conversations/{cid}/queue/{qid}")
+    async def del_queue(request):
+        cid, qid = request.match_info["cid"], request.match_info["qid"]
+        if qid.isdigit():
+            store.queue_take(cid, int(qid))
+        return _json({"queue": _queue(cid)})
+
+    @routes.post("/simple/api/conversations/{cid}/queue/{qid}/steer")
+    async def steer_queue(request):
+        """Turn a queued message into a steered one. With no run active, it is sent right away."""
+        cid, qid = request.match_info["cid"], request.match_info["qid"]
+        if not qid.isdigit() or not store.get_conversation(cid):
+            return _json({"error": "not found"}, 404)
+        started = False
+        if agent.accepts_queue(cid):
+            store.queue_set_mode(cid, int(qid), "steer")
+        else:
+            body = await request.json() if request.can_read_body else {}
+            ep = _endpoint(body, cid)
+            await _settle(cid)
+            item = store.queue_take(cid, int(qid))
+            if item:
+                await agent.start_turn(cid, item["text"], item["attachments"], ep)
+                started = True
+        return _json({"queue": _queue(cid), "started": started})
+
+    async def _settle(cid):
+        """Wait out a run that is already ending."""
+        rs = agent.RUNS.get(cid)
+        if rs and rs.task and not rs.finished:
+            await asyncio.gather(rs.task, return_exceptions=True)
+
     def _endpoint(body, cid=None):
         # Model choice is per chat: explicit request value, else the one this chat last used, else the default.
         conv = store.get_conversation(cid) if cid else None
@@ -204,12 +247,20 @@ def register(routes: web.RouteTableDef) -> None:
         cid = request.match_info["cid"]
         if not store.get_conversation(cid):
             return _json({"error": "not found"}, 404)
-        if agent.is_running(cid):
-            return _json({"error": "The assistant is still working on the previous message."}, 409)
         body = await request.json()
         text = (body.get("text") or "").strip()
         if not text and not body.get("attachments"):
             return _json({"error": "empty message"}, 400)
+        if agent.is_running(cid):
+            if body.get("edit_from"):
+                return _json({"error": "The assistant is still working. Stop it before editing a message."}, 409)
+            if agent.accepts_queue(cid):   # mid-run: wait in the queue (default) or steer the run after its current step
+                aids = [a for a in body.get("attachments") or [] if store.get_attachment(a)]
+                for a in aids:
+                    store.bind_attachment(a, cid)
+                store.queue_add(cid, text, aids, body.get("mode") or "queue")
+                return _json({"ok": True, "queued": True, "queue": _queue(cid)}, 202)
+            await _settle(cid)
         ep = _endpoint(body, cid)   # validate everything before the edit below destroys history
         ef = body.get("edit_from")
         if ef:  # editing an earlier user message: drop it and everything after it, then send the new version
