@@ -89,17 +89,77 @@ async def get_json(path: str, timeout: float = 60) -> Any:
 
 
 # ---------------------------------------------------------------- input specs
-def input_specs(info: dict[str, Any], class_type: str) -> list[tuple[str, Any, dict[str, Any], bool]]:
-    """Ordered [(name, type_or_options, opts, required)] for a node class."""
+def _expand_inputs(out: list, sections: dict[str, Any], prefix: str, given: dict[str, Any] | None, when: str = "") -> None:
+    """Flatten ComfyUI's V3 dynamic inputs into the dotted prompt keys the server expects (mirrors comfy_api parse_class_inputs).
+
+    `given` holds the inputs actually supplied for a node, which decide which nested inputs exist. With given=None every
+    possibility is listed for documentation, each tagged with opts["when"] / opts["note"].
+    """
+    doc = given is None
+    for section, req in (("required", True), ("optional", False)):
+        for name, spec in ((sections or {}).get(section) or {}).items():
+            typ = spec[0] if spec else "*"
+            opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
+            key = f"{prefix}.{name}" if prefix else name
+            tag = {"when": when} if when else {}
+            if typ == "COMFY_DYNAMICCOMBO_V3":
+                options = [o for o in opts.get("options") or [] if isinstance(o, dict)]
+                keys = [o.get("key") for o in options]
+                base = {k: v for k, v in opts.items() if k != "options"}
+                out.append((key, keys, {**base, **tag, "dynamic": "combo"}, req))
+                for o in options:
+                    if doc:
+                        _expand_inputs(out, o.get("inputs") or {}, key, None, f"{key} = {o.get('key')!r}")
+                    elif given.get(key) == o.get("key"):
+                        _expand_inputs(out, o.get("inputs") or {}, key, given)
+            elif typ == "COMFY_DYNAMICSLOT_V3":
+                out.append((key, "*", {**opts, **tag, "forceInput": True}, False))
+                if doc or key in given:
+                    _expand_inputs(out, opts.get("inputs") or {}, key, given, when if not doc else f"{key} is linked")
+            elif typ == "COMFY_AUTOGROW_V3":
+                tpl = opts.get("template") or {}
+                lo = int(tpl.get("min") or 0)
+                names = list(tpl["names"]) if "names" in tpl else [f"{tpl.get('prefix', '')}{i}" for i in range(int(tpl.get("max") or 0))]
+                inner, inner_req = None, True
+                for sec, d in (tpl.get("input") or {}).items():
+                    if d:
+                        inner, inner_req = list(d.values())[0], sec == "required"
+                        break
+                if inner is None:
+                    continue
+                ityp = inner[0] if inner else "*"
+                iopts = inner[1] if len(inner) > 1 and isinstance(inner[1], dict) else {}
+                for i, n in enumerate(names):
+                    k, r = f"{key}.{n}", i < lo and inner_req and req
+                    if doc and i >= max(lo, 1):
+                        break
+                    if doc or r or k in given:
+                        note = {"note": f"repeatable: {key}.{names[0]} … {key}.{names[-1]} ({lo}-{len(names)} of them)"} if doc and i == 0 else {}
+                        out.append((k, ityp, {**iopts, **tag, **note}, r))
+            elif typ == "COMFY_DYNAMICGROUP_V3":
+                tpl = opts.get("template") or {}
+                fields = [(f, s, sec == "required") for sec in ("required", "optional") for f, s in (tpl.get(sec) or {}).items()]
+                rows = [0] if doc else sorted({int(m.group(1)) for g in given if (m := re.fullmatch(re.escape(key) + r"\.(\d+)\..+", g))})
+                for row in rows:
+                    for f, s, r in fields:
+                        note = {"note": f"repeatable rows: {key}.<row>.{f} with row = 0, 1, … (max {opts.get('max', 20)} rows, min {opts.get('min', 0)})"} if doc else {}
+                        out.append((f"{key}.{row}.{f}", s[0] if s else "*", {**(s[1] if len(s) > 1 and isinstance(s[1], dict) else {}), **tag, **note}, r and not doc))
+            elif typ == "COMFY_MATCHTYPE_V3":
+                out.append((key, (opts.get("template") or {}).get("allowed_types") or "*", {**opts, **tag}, req))
+            else:
+                out.append((key, typ, {**opts, **tag} if tag else opts, req and not when))
+
+
+def input_specs(info: dict[str, Any], class_type: str, given: dict[str, Any] | None = None, doc: bool = False) -> list[tuple[str, Any, dict[str, Any], bool]]:
+    """Ordered [(name, type_or_options, opts, required)] for a node class.
+
+    Nested inputs of V3 dynamic inputs depend on the node's own values, so pass its `given` inputs; doc=True lists all of them.
+    """
     node = info.get(class_type)
     if not node:
         return []
-    out = []
-    for section, req in (("required", True), ("optional", False)):
-        for name, spec in (node.get("input", {}).get(section) or {}).items():
-            typ = spec[0] if spec else "*"
-            opts = spec[1] if len(spec) > 1 and isinstance(spec[1], dict) else {}
-            out.append((name, typ, opts, req))
+    out: list = []
+    _expand_inputs(out, node.get("input") or {}, "", None if doc else (given or {}))
     return out
 
 
@@ -241,7 +301,7 @@ def api_to_ui(graph: Graph, info: dict[str, Any]) -> dict[str, Any]:
     for c in sorted(cols):
         y = 40
         for nid in cols[c]:
-            specs = input_specs(info, graph[nid]["class_type"])
+            specs = input_specs(info, graph[nid]["class_type"], graph[nid].get("inputs"))
             n_widgets = sum(1 for _, t, o, _ in specs if is_widget(t, o))
             height = 90 + 26 * max(n_widgets, 1) + 20 * len([1 for _, t, o, _ in specs if not is_widget(t, o)])
             pos[nid] = (60 + c * 400, y, height)
@@ -250,7 +310,7 @@ def api_to_ui(graph: Graph, info: dict[str, Any]) -> dict[str, Any]:
     for nid in ids:
         node = graph[nid]
         ct = node["class_type"]
-        specs = input_specs(info, ct)
+        specs = input_specs(info, ct, node.get("inputs"))
         ninfo = info.get(ct, {})
         ui_inputs = []
         widgets_values: list[Any] = []
@@ -335,11 +395,14 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
             problems.append(f"Node {nid}: unknown node type '{ct}' (use search_nodes to find the right name).")
             continue
         given = node.get("inputs") or {}
-        specs = input_specs(info, ct)
+        specs = input_specs(info, ct, given)
         known = {s[0] for s in specs}
+        dyn = {s[0] for s in specs if s[2].get("dynamic")}
         for name in given:
             if name not in known:
-                problems.append(f"Node {nid} ({ct}): unknown input '{name}'. Valid inputs: {', '.join(sorted(known))}")
+                later = sorted({s[0] for s in input_specs(info, ct, doc=True) if s[0].endswith("." + name)})
+                hint = f" Did you mean '{later[0]}'? Nested inputs use dotted keys and exist only for the matching option." if later else ""
+                problems.append(f"Node {nid} ({ct}): unknown input '{name}'.{hint} Valid inputs: {', '.join(sorted(known))}")
         for name, typ, opts, req in specs:
             v = given.get(name)
             if v is None:
@@ -359,6 +422,9 @@ def validate_graph(graph: Graph, info: dict[str, Any]) -> list[str]:
                         it = type_name(typ)
                         if isinstance(ot, str) and not _types_compatible(ot, it):
                             problems.append(f"Node {nid} ({ct}).{name}: expects {it} but node {v[0]} slot {v[1]} outputs {ot}.")
+            elif name in dyn and isinstance(v, dict):
+                problems.append(f"Node {nid} ({ct}).{name}: give the option name as a plain string (one of {', '.join(map(str, typ))}) "
+                                f"and its nested inputs as separate dotted keys such as '{name}.<input>', not as an object.")
             elif isinstance(typ, list) and v not in typ:
                 shown = ", ".join(map(str, typ[:12])) + (" ..." if len(typ) > 12 else "")
                 problems.append(f"Node {nid} ({ct}).{name}: '{v}' is not an available option. Options: {shown}")

@@ -477,7 +477,9 @@ async def t_get_node_info(ctx, a):
     if not n:
         return err(f"Unknown node '{a['class_type']}'. Try search_nodes.")
     lines = [f"{a['class_type']} — {n.get('display_name')} [{n.get('category')}]", n.get("description") or ""]
-    for name, typ, opts, req in ops.input_specs(info, a["class_type"]):
+    dotted = False
+    for name, typ, opts, req in ops.input_specs(info, a["class_type"], doc=True):
+        dotted = dotted or "." in name
         if isinstance(typ, list):
             d = f"one of {typ[:30]}{'…' if len(typ) > 30 else ''}"
         elif typ == "COMBO" and opts.get("options"):
@@ -485,11 +487,15 @@ async def t_get_node_info(ctx, a):
         else:
             d = typ
         extra = {k: v for k, v in opts.items() if k in ("default", "min", "max", "step", "multiline")}
-        lines.append(f"  {'*' if req else ' '} {name}: {d} {extra if extra else ''}".rstrip())
+        cond = "".join(f"  ({opts[k]})" if k == "note" else f"  (only when {opts[k]}; then required)" for k in ("when", "note") if opts.get(k))
+        lines.append(f"  {'*' if req else ' '} {name}: {d} {extra if extra else ''}".rstrip() + cond)
     outs = n.get("output", [])
     names = n.get("output_name", outs)
     lines.append("  outputs: " + ", ".join(f"[{i}] {names[i]}:{o if isinstance(o, str) else 'COMBO'}" for i, o in enumerate(outs)))
     lines.append("  (* = required; inputs of type like MODEL/LATENT/IMAGE must be linked as [\"node_id\", slot])")
+    if dotted:
+        lines.append("  (names containing dots are literal input keys: write them exactly like that in the node's inputs, "
+                     "e.g. {\"mode\": \"a\", \"mode.strength\": 0.5}; never nest them as objects)")
     return ToolResult(clip("\n".join(lines), 9000))
 
 
